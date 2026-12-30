@@ -3485,6 +3485,862 @@ Then a native service makes sense: no collector pauses, memory allocated at star
 
 A weak answer: "C++ is the fastest language, so yes."
 
+@@lesson Coding round: implement it in C and C++
+In C and C++ the interviewer watches one thing above all: who owns the memory, also when something fails in the middle. The lesson "Interview exercises with full solutions" has `memmove`, a pool, `shared_ptr`, a string, an LRU cache and a blocking queue. Here are the harder ones that follow.
+
+## The tasks
+Try each one for 30 minutes. Then compare.
+
+```problems
+cpp-vector | vector with the strong exception guarantee | - | Hard core | Raw memory plus construct and destroy. Build the new block completely, then swap it in. Move only if the move cannot throw. | Why must push_back(v[0]) work while the vector grows?
+cpp-unique | unique_ptr with a deleter, and a function wrapper | - | Hard core | unique_ptr: no copy, move with exchange. The wrapper hides the type behind a virtual call: type erasure. | How does std::function avoid the heap for small lambdas?
+c-atoi | atoi with overflow checks | - | Medium core | Check against the limit before you multiply. After the overflow it is too late. | What does strtol do that atoi cannot?
+c-malloc | malloc with a free list and joining | - | Hard core | A header with size and state in front of each block. First fit, split, and join with both neighbours on free. | How do you find the left neighbour in O(1)?
+cpp-spsc | Lock-free ring buffer for one producer and one consumer | - | Hard core | Each index has one writer. Release after writing the data, acquire before reading it. | What changes with two producers?
+cpp-split | Split a string without copying | - | Medium | string_view into the original text. The caller must keep that text alive. | How do you forbid a call with a temporary?
+c-hashmap | Generic hash map in C | - | Hard | Open addressing, keys and values as bytes, hash and compare as function pointers. Deleted slots need a mark or a shift back. | Which pointers become invalid when the table grows?
+```
+
+## A vector that survives exceptions
+`new T[n]` would call n constructors for elements that do not exist yet. So the memory is raw, and the objects are built one by one.
+
+```cpp
+#include <cassert>
+#include <cstdio>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+template <class T>
+class Vec {
+    T* data_ = nullptr;
+    std::size_t size_ = 0, cap_ = 0;
+    using Alloc = std::allocator<T>;
+
+public:
+    Vec() = default;
+    Vec(const Vec& o) {
+        if (o.size_ == 0) return;
+        data_ = Alloc{}.allocate(o.size_);
+        try { std::uninitialized_copy(o.data_, o.data_ + o.size_, data_); }     // cleans up its own elements
+        catch (...) { Alloc{}.deallocate(data_, o.size_); throw; }
+        size_ = cap_ = o.size_;
+    }
+    Vec(Vec&& o) noexcept
+        : data_(std::exchange(o.data_, nullptr)), size_(std::exchange(o.size_, 0)), cap_(std::exchange(o.cap_, 0)) {}
+    Vec& operator=(Vec o) noexcept { swap(o); return *this; }                   // copy or move, then swap
+    ~Vec() {
+        std::destroy(data_, data_ + size_);
+        if (data_) Alloc{}.deallocate(data_, cap_);
+    }
+    void swap(Vec& o) noexcept { std::swap(data_, o.data_); std::swap(size_, o.size_); std::swap(cap_, o.cap_); }
+
+    template <class... A>
+    T& emplace_back(A&&... args) {
+        if (size_ < cap_) {
+            T* p = std::construct_at(data_ + size_, std::forward<A>(args)...);
+            ++size_;                                                            // only after success
+            return *p;
+        }
+        std::size_t cap = cap_ ? cap_ * 2 : 4;
+        T* fresh = Alloc{}.allocate(cap);
+        T* added = nullptr;
+        try {
+            added = std::construct_at(fresh + size_, std::forward<A>(args)...); // first: args may point into data_
+            if constexpr (std::is_nothrow_move_constructible_v<T> || !std::is_copy_constructible_v<T>)
+                std::uninitialized_move(data_, data_ + size_, fresh);
+            else
+                std::uninitialized_copy(data_, data_ + size_, fresh);           // the old block stays complete
+        } catch (...) {
+            if (added) std::destroy_at(added);
+            Alloc{}.deallocate(fresh, cap);
+            throw;                                                              // *this is unchanged
+        }
+        std::destroy(data_, data_ + size_);
+        if (data_) Alloc{}.deallocate(data_, cap_);
+        data_ = fresh; cap_ = cap; ++size_;
+        return *added;
+    }
+    void push_back(const T& v) { emplace_back(v); }
+    void push_back(T&& v) { emplace_back(std::move(v)); }
+    T& operator[](std::size_t i) { return data_[i]; }
+    std::size_t size() const { return size_; }
+};
+
+struct Bomb {                                   // throws at the copy that we choose
+    static inline int alive = 0, until = 1000;
+    int id;
+    explicit Bomb(int i) : id(i) { ++alive; }
+    Bomb(const Bomb& o) : id(o.id) { if (--until == 0) throw std::runtime_error("copy failed"); ++alive; }
+    ~Bomb() { --alive; }
+};
+
+int main() {
+    Vec<std::string> v;
+    v.push_back("a long text that does not fit into the object itself");
+    for (int i = 0; i < 4; ++i) v.push_back(v[0]);          // an element of itself, also while growing
+    assert(v.size() == 5 && v[4] == v[0]);
+    Vec<std::string> copy = v, moved = std::move(v);
+    assert(copy.size() == 5 && moved.size() == 5 && v.size() == 0);
+
+    {
+        Vec<Bomb> b;
+        for (int i = 0; i < 4; ++i) b.emplace_back(i);
+        Bomb::until = 3;                                    // the third copy while growing fails
+        try { b.emplace_back(4); } catch (const std::exception& e) { std::printf("%s: ", e.what()); }
+        std::printf("size %zu, last %d, alive %d\n", b.size(), b[3].id, Bomb::alive);
+    }
+    std::printf("alive at the end: %d\n", Bomb::alive);
+}
+```
+
+```
+copy failed: size 4, last 3, alive 4
+alive at the end: 0
+```
+
+**Points to say aloud**
+- **Strong guarantee**: the push works, or nothing has changed. So all work that can fail happens in the new block.
+- The new element is built **before** the old ones are moved. `v.push_back(v[0])` would otherwise copy from an object that is already empty.
+- Doubling gives O(1) per push on average. Growing by a fixed number gives O(n²) for n pushes.
+
+## unique_ptr and a function wrapper
+```cpp
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+template <class T, class D = std::default_delete<T>>
+class Unique {
+    T* p_ = nullptr;
+    [[no_unique_address]] D del_{};                          // an empty deleter costs no bytes
+public:
+    explicit Unique(T* p = nullptr, D d = {}) noexcept : p_(p), del_(std::move(d)) {}
+    Unique(const Unique&) = delete;
+    Unique& operator=(const Unique&) = delete;
+    Unique(Unique&& o) noexcept : p_(o.release()), del_(std::move(o.del_)) {}
+    Unique& operator=(Unique&& o) noexcept {
+        if (this != &o) { reset(o.release()); del_ = std::move(o.del_); }
+        return *this;
+    }
+    ~Unique() { if (p_) del_(p_); }
+    T* release() noexcept { return std::exchange(p_, nullptr); }
+    void reset(T* p = nullptr) noexcept { T* old = std::exchange(p_, p); if (old) del_(old); }   // store first
+    T* get() const noexcept { return p_; }
+    T& operator*() const { return *p_; }
+    T* operator->() const noexcept { return p_; }
+    explicit operator bool() const noexcept { return p_ != nullptr; }
+};
+
+template <class> class Fn;                                   // only the form R(A...) exists
+template <class R, class... A>
+class Fn<R(A...)> {
+    struct Base { virtual ~Base() = default; virtual R call(A...) = 0; };
+    template <class F> struct Holder final : Base {          // one class per lambda type
+        F f;
+        explicit Holder(F g) : f(std::move(g)) {}
+        R call(A... a) override { return f(std::forward<A>(a)...); }
+    };
+    Unique<Base> impl_;
+public:
+    template <class F> requires (!std::is_same_v<std::remove_cvref_t<F>, Fn>)
+    Fn(F&& f) : impl_(new Holder<std::remove_cvref_t<F>>(std::forward<F>(f))) {}
+    R operator()(A... a) const { return impl_->call(std::forward<A>(a)...); }
+};
+
+int main() {
+    auto give_back = [](char* p) { std::puts("given back once"); std::free(p); };     // memory from C needs free
+    {
+        Unique<char, decltype(give_back)> a(static_cast<char*>(std::malloc(16)), give_back);
+        Unique<char, decltype(give_back)> b = std::move(a);
+        assert(!a && b);
+    }
+    static_assert(sizeof(Unique<int>) == sizeof(int*));
+
+    Unique<int> seven(new int(7));
+    Fn<int(int)> add = [p = std::move(seven)](int x) { return x + *p; };   // std::function refuses this lambda
+    Fn<int(int)> moved = std::move(add);
+    std::printf("%d\n", moved(35));
+}
+```
+
+```
+given back once
+42
+```
+
+- **Type erasure**: `Fn<int(int)>` is one type, but it can hold every callable. The type is hidden behind a virtual call.
+- `std::function` needs callables that can be copied. `std::move_only_function` (C++23) does not, like our version.
+- Real implementations keep small lambdas inside the object. A buffer of some 16 to 32 bytes saves the allocation.
+- In `reset`, the new pointer is stored first. The deleter may run code that looks at this object again.
+
+## atoi with overflow
+LeetCode 8. The rule: check **before** you calculate, because a signed overflow is undefined behaviour.
+
+```c
+#include <assert.h>
+#include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
+
+static int my_atoi(const char *s) {
+    while (isspace((unsigned char)*s)) s++;          // a negative char would be undefined behaviour here
+    int sign = 1;
+    if (*s == '+' || *s == '-') sign = *s++ == '-' ? -1 : 1;
+    int n = 0;                                       // built as a negative number: INT_MIN fits, +2^31 does not
+    for (; *s >= '0' && *s <= '9'; s++) {
+        int d = *s - '0';
+        if (n < (INT_MIN + d) / 10) return sign == 1 ? INT_MAX : INT_MIN;
+        n = n * 10 - d;
+    }
+    if (sign == -1) return n;
+    return n == INT_MIN ? INT_MAX : -n;
+}
+
+int main(void) {
+    assert(my_atoi("  -042x9") == -42);
+    assert(my_atoi("+-1") == 0 && my_atoi("") == 0);
+    assert(my_atoi("2147483647") == INT_MAX && my_atoi("2147483648") == INT_MAX);
+    assert(my_atoi("-2147483648") == INT_MIN && my_atoi("-2147483649") == INT_MIN);
+    assert(my_atoi("99999999999999999999") == INT_MAX);
+    printf("%d %d\n", my_atoi("-2147483647"), my_atoi("2147483646"));
+}
+```
+
+```
+-2147483647 2147483646
+```
+
+`n >= (INT_MIN + d) / 10` means exactly `n * 10 - d >= INT_MIN`, without calculating something too large. Division cuts towards zero, which is the right direction for negative numbers. Simpler and also fine: a `long long`, with a check after each digit. *In real code* use `strtol` and look at `errno` and the end pointer: `atoi` cannot report an error.
+
+## A small malloc
+```c
+#include <assert.h>
+#include <stdalign.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct Block {
+    size_t size;                                      // bytes after the header
+    struct Block *prev, *next;                        // neighbours in memory
+    int used;
+} Block;
+
+#define ALIGN alignof(max_align_t)
+#define UP(n) (((n) + ALIGN - 1) / ALIGN * ALIGN)
+#define HEAD UP(sizeof(Block))
+
+static alignas(max_align_t) unsigned char heap[4096];
+static Block *first;
+
+static void heap_init(void) {
+    first = (Block *)heap;
+    *first = (Block){sizeof heap - HEAD, NULL, NULL, 0};
+}
+static void *my_malloc(size_t n) {
+    if (n == 0 || n > sizeof heap) return NULL;       // also stops an overflow in UP
+    n = UP(n);
+    for (Block *b = first; b; b = b->next) {          // first fit
+        if (b->used || b->size < n) continue;
+        if (b->size >= n + HEAD + ALIGN) {            // the rest is worth a block of its own
+            Block *rest = (Block *)((unsigned char *)b + HEAD + n);
+            *rest = (Block){b->size - n - HEAD, b, b->next, 0};
+            if (rest->next) rest->next->prev = rest;
+            b->next = rest;
+            b->size = n;
+        }
+        b->used = 1;
+        return (unsigned char *)b + HEAD;
+    }
+    return NULL;
+}
+static void swallow_next(Block *b) {                  // b and its right neighbour are both free
+    Block *n = b->next;
+    b->size += HEAD + n->size;
+    b->next = n->next;
+    if (b->next) b->next->prev = b;
+}
+static void my_free(void *p) {
+    if (!p) return;
+    Block *b = (Block *)((unsigned char *)p - HEAD);
+    assert(b->used && "double free or a wrong pointer");
+    b->used = 0;
+    if (b->next && !b->next->used) swallow_next(b);
+    if (b->prev && !b->prev->used) swallow_next(b->prev);
+}
+
+int main(void) {
+    heap_init();
+    void *a = my_malloc(1000), *b = my_malloc(1000), *c = my_malloc(1000);
+    assert(a && b && c && (uintptr_t)b % ALIGN == 0);
+    memset(b, 0xFF, 1000);
+    my_free(a);
+    my_free(c);
+    printf("2000 bytes with b in the middle: %s\n", my_malloc(2000) ? "yes" : "no");
+    my_free(b);                                       // joins with both sides
+    printf("free again: one block of %zu bytes: %s\n", first->size, first->next ? "no" : "yes");
+    printf("%s\n", my_malloc(4000) ? "4000 bytes fit" : "4000 bytes do not fit");
+}
+```
+
+```
+2000 bytes with b in the middle: no
+free again: one block of 4064 bytes: yes
+4000 bytes fit
+```
+
+- The first test shows **fragmentation**: enough free bytes in total, but not in one piece.
+- `prev` finds the left neighbour in O(1). Real allocators store the size at the end of a free block instead (a boundary tag), which costs no memory in used blocks.
+- First fit is O(number of blocks). glibc keeps lists by size, so most calls need a few steps.
+- For threads: one lock is correct and slow. A cache per thread solves most calls without a lock.
+
+## A ring buffer without a lock
+**Task.** One thread writes, one thread reads. No mutex.
+
+```cpp
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <cstdio>
+#include <optional>
+#include <thread>
+#include <utility>
+
+template <class T, std::size_t N>
+class Spsc {
+    static_assert(N >= 2 && (N & (N - 1)) == 0, "power of two");
+    T slots_[N]{};
+    alignas(64) std::atomic<std::size_t> head_{0};           // written by the consumer only
+    alignas(64) std::atomic<std::size_t> tail_{0};           // written by the producer only
+public:
+    bool push(T v) {
+        auto t = tail_.load(std::memory_order_relaxed);      // my own index
+        if (t - head_.load(std::memory_order_acquire) == N) return false;      // full
+        slots_[t & (N - 1)] = std::move(v);
+        tail_.store(t + 1, std::memory_order_release);       // publishes the slot
+        return true;
+    }
+    std::optional<T> pop() {
+        auto h = head_.load(std::memory_order_relaxed);
+        if (tail_.load(std::memory_order_acquire) == h) return std::nullopt;   // empty
+        T v = std::move(slots_[h & (N - 1)]);
+        head_.store(h + 1, std::memory_order_release);       // gives the slot back
+        return v;
+    }
+};
+
+int main() {
+    static Spsc<int, 1024> q;
+    constexpr int n = 1'000'000;
+    std::thread producer([&] {
+        for (int i = 0; i < n; ++i) while (!q.push(i)) std::this_thread::yield();
+    });
+    long long sum = 0;
+    for (int i = 0; i < n;) {
+        if (auto v = q.pop()) { assert(*v == i); sum += *v; ++i; }
+        else std::this_thread::yield();
+    }
+    producer.join();
+    std::printf("%lld %s\n", sum, sum == 1LL * n * (n - 1) / 2 ? "ok" : "wrong");
+}
+```
+
+```
+499999500000 ok
+```
+
+```seq
+Producer -> Slot: write the value
+Producer -> tail: store with release
+note: whoever sees the new tail also sees the value
+Consumer -> tail: load with acquire
+Consumer -> Slot: read the value
+Consumer -> head: store with release, the slot is free
+```
+
+- With `relaxed` everywhere it works on most Intel machines by luck, and fails on ARM.
+- The indexes only grow, and `t - h` is right even when they wrap around, because they are unsigned.
+- `alignas(64)` keeps both indexes on different cache lines. Otherwise the two threads fight for one line (false sharing).
+- **Two producers** would both read the same `tail` and write the same slot. Then you need a compare-and-swap and a sequence number per slot, or a mutex. Offer the mutex first.
+
+## Split without copies
+```cpp
+#include <cassert>
+#include <concepts>
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <vector>
+
+std::vector<std::string_view> split(std::string_view text, char sep) {
+    std::vector<std::string_view> parts;
+    for (std::size_t start = 0;;) {
+        std::size_t end = text.find(sep, start);
+        parts.push_back(text.substr(start, end - start));     // npos - start: substr cuts at the end
+        if (end == std::string_view::npos) return parts;
+        start = end + 1;
+    }
+}
+template <std::same_as<std::string> S>                       // fits only a temporary std::string
+std::vector<std::string_view> split(S&&, char) = delete;
+
+int main() {
+    std::string line = "id,,name,";
+    for (auto p : split(line, ',')) std::printf("[%.*s]", static_cast<int>(p.size()), p.data());
+    std::puts("");
+    assert(split("", ',').size() == 1);
+    // split(std::string("a,b"), ',');   // error: use of deleted function
+}
+```
+
+```
+[id][][name][]
+```
+
+A `string_view` is a pointer and a length. It is not ended by a zero byte, so `printf("%s", p.data())` would print too much. The parts live only as long as `line`. The deleted overload makes the compiler refuse a temporary string.
+
+## A generic hash map in C
+C has no templates. So the map works with bytes, sizes and two function pointers.
+
+```c
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    size_t key_size, value_size, count, slots;       // slots: a power of two
+    uint64_t (*hash)(const void *);
+    int (*same)(const void *, const void *);
+    unsigned char *used, *data;                      // data: key and value next to each other
+} Map;
+
+static unsigned char *slot(const Map *m, size_t i) { return m->data + i * (m->key_size + m->value_size); }
+
+static int map_init(Map *m, size_t slots, size_t ks, size_t vs, uint64_t (*h)(const void *), int (*eq)(const void *, const void *)) {
+    *m = (Map){ks, vs, 0, slots, h, eq, calloc(slots, 1), calloc(slots, ks + vs)};
+    if (m->used && m->data) return 1;
+    free(m->used); free(m->data);
+    return 0;
+}
+static void map_free(Map *m) { free(m->used); free(m->data); *m = (Map){0}; }
+
+static size_t find(const Map *m, const void *key) {  // the slot of the key, or the free slot for it
+    size_t i = m->hash(key) & (m->slots - 1);
+    while (m->used[i] && !m->same(slot(m, i), key)) i = (i + 1) & (m->slots - 1);
+    return i;
+}
+static void *map_get(const Map *m, const void *key) {
+    size_t i = find(m, key);
+    return m->used[i] ? slot(m, i) + m->key_size : NULL;
+}
+static int map_put(Map *m, const void *key, const void *value) {
+    if ((m->count + 1) * 4 > m->slots * 3) {         // at least a quarter stays free, or find never ends
+        Map big;
+        if (!map_init(&big, m->slots * 2, m->key_size, m->value_size, m->hash, m->same)) return 0;
+        for (size_t i = 0; i < m->slots; i++)
+            if (m->used[i]) map_put(&big, slot(m, i), slot(m, i) + m->key_size);
+        map_free(m);
+        *m = big;
+    }
+    size_t i = find(m, key);
+    if (!m->used[i]) { m->used[i] = 1; m->count++; memcpy(slot(m, i), key, m->key_size); }
+    memcpy(slot(m, i) + m->key_size, value, m->value_size);
+    return 1;
+}
+static void map_remove(Map *m, const void *key) {
+    size_t i = find(m, key), mask = m->slots - 1;
+    if (!m->used[i]) return;
+    m->count--;
+    for (size_t j = (i + 1) & mask; m->used[j]; j = (j + 1) & mask) {
+        size_t home = m->hash(slot(m, j)) & mask;
+        if (((j - home) & mask) >= ((j - i) & mask)) {               // j may stand in the gap i
+            memcpy(slot(m, i), slot(m, j), m->key_size + m->value_size);
+            i = j;
+        }
+    }
+    m->used[i] = 0;
+}
+
+static uint64_t hash_int(const void *p) { uint32_t x; memcpy(&x, p, 4); return x * 0x9E3779B97F4A7C15u >> 32; }
+static int same_int(const void *a, const void *b) { return memcmp(a, b, sizeof(int)) == 0; }
+
+int main(void) {
+    enum { KEYS = 5000 };
+    static int real[KEYS];                           // a simple model to compare with, 0 = missing
+    Map m;
+    if (!map_init(&m, 8, sizeof(int), sizeof(int), hash_int, same_int)) return 1;
+    srand(1);
+    for (int step = 1; step <= 300000; step++) {
+        int k = rand() % KEYS;
+        if (rand() % 3) { assert(map_put(&m, &k, &step)); real[k] = step; }
+        else { map_remove(&m, &k); real[k] = 0; }
+    }
+    size_t count = 0;
+    for (int k = 0; k < KEYS; k++) {
+        int v = 0, *p = map_get(&m, &k);
+        if (p) { memcpy(&v, p, sizeof v); count++; }
+        assert(v == real[k]);
+    }
+    printf("same as the model: %s\n", count == m.count ? "yes" : "no");
+    map_free(&m);
+}
+```
+
+```
+same as the model: yes
+```
+
+- **Removing** is the trap. If you only mark the slot as free, the search stops there and later keys are lost. Either leave a "deleted" mark, or move the following entries back, as here.
+- `map_get` returns a pointer into the table. The next `map_put` may grow the table, and then the pointer is dangling.
+- The values are read with `memcpy`, because a slot may not be aligned for every type.
+- Struct keys: `memcmp` also compares the padding bytes. Pass your own compare function.
+
+## Mistakes that cost points
+- No answer to "what happens if this line throws, or returns NULL?"
+- A move constructor without `noexcept`, so `std::vector` copies.
+- `volatile` as a tool for threads.
+- `int` for sizes, and a check after the overflow.
+
+## Problems on LeetCode
+Solve these in C++ or C, and say for each pointer who owns it.
+
+```problems
+8 | String to Integer (atoi) | string-to-integer-atoi | Medium core | Skip spaces, read the sign, and check for overflow before you multiply. Signed overflow is undefined behaviour.
+2502 | Design Memory Allocator | design-memory-allocator | Medium core | A sorted list of free blocks, first fit. Freeing an id returns all its blocks and joins free neighbours. A small malloc.
+1206 | Design Skiplist | design-skiplist | Hard | Towers of random height. Think about who owns the nodes, and about the destructor.
+146 | LRU Cache | lru-cache | Medium core | std::list plus unordered_map of iterators. splice moves a node without any allocation.
+```
+
+```real
+Where: Trading, audio, games and network drivers: one thread receives data, another one works on it, and nobody may wait for a lock.
+Problem: A home-made ring buffer used `volatile` indexes. It ran for years on x86 servers. On the first ARM servers, a few messages per hour contained old data.
+Fix: Atomic indexes with release and acquire. The test runs on ARM as well, and with ThreadSanitizer on Linux.
+Problem: An allocator for an embedded device passed all tests, but after ten days a request for 2 KB failed, with 30 KB free.
+Fix: Join free neighbours, and use separate pools for the common sizes. A test that runs millions of random requests shows the fragmentation in minutes.
+```
+
+@@lesson What does this print, and why? C and C++
+In these languages there are three possible answers: a fixed output, an output that depends on the compiler, and **undefined behaviour**, where no output is promised at all. Saying which of the three you see is half of the answer. The outputs below come from GCC 15 on Windows, 64 bits.
+
+## 1. Default arguments and virtual functions
+```cpp
+#include <cstdio>
+
+struct Base {
+    virtual ~Base() = default;
+    virtual void show(int n = 1) { std::printf("Base %d\n", n); }
+};
+struct Child : Base {
+    void show(int n = 2) override { std::printf("Child %d\n", n); }
+};
+int main() {
+    Child c;
+    Base& b = c;
+    b.show();
+    c.show();
+}
+```
+
+```
+Child 1
+Child 2
+```
+
+**Why.** The function is chosen at run time, but the default argument is filled in by the compiler from the **declared** type. So the body of `Child` runs with the default of `Base`.
+
+**Correct.** Never repeat or change a default in an override. Better: a normal public function with the default that calls a virtual one without.
+
+## 2. Round or curly brackets
+```cpp
+#include <cstdio>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> a(3, 1), b{3, 1};
+    std::vector<std::string> c{3}, d{3, "x"};
+    std::string s(3, 'a'), t{3, 'a'};
+    std::printf("%zu %zu %zu %zu %zu %zu\n", a.size(), b.size(), c.size(), d.size(), s.size(), t.size());
+}
+```
+
+```
+3 2 3 3 3 2
+```
+
+**Why.** With `{}`, a constructor that takes an `initializer_list` wins if the elements can be converted. `b` has the elements 3 and 1. A 3 is not a string, so `c` and `d` fall back to the constructors with a count. `t` contains the character with code 3 and an `a`.
+
+**Correct.** Round brackets for a count, curly ones for a list of elements.
+
+## 3. The bool that is not a bool
+```cpp
+#include <cstdio>
+#include <vector>
+
+int main() {
+    std::vector<bool> v{true, false};
+    auto x = v[0];
+    bool y = v[0];
+    v[0] = false;
+    std::printf("%d %d\n", static_cast<int>(x), static_cast<int>(y));
+}
+```
+
+```
+0 1
+```
+
+**Why.** `vector<bool>` packs eight values into a byte. `v[0]` returns a small helper object that points to the bit. `auto` keeps that object, so `x` shows the new value.
+
+**Correct.** Write `bool`, or use `std::vector<char>` or `std::bitset`. The same trap exists with matrix libraries: `auto r = a * b;` may hold a calculation, not a result.
+
+## 4. The hidden overload
+```cpp
+#include <cstdio>
+
+struct Base {
+    void set(double) { std::puts("double"); }
+    void set(const char*) { std::puts("text"); }
+};
+struct Child : Base {
+    void set(int) { std::puts("int"); }
+};
+struct Fixed : Base {
+    using Base::set;
+    void set(int) { std::puts("int"); }
+};
+int main() {
+    Child c;
+    Fixed f;
+    c.set(2.9);
+    f.set(2.9);
+    // c.set("tea");   // error: no conversion from const char* to int
+}
+```
+
+```
+int
+double
+```
+
+**Why.** The compiler looks for the **name** first, in the nearest scope. It finds `set` in `Child` and stops. The versions in `Base` are not even considered.
+
+**Correct.** `using Base::set;` brings them back. The option `-Wconversion` reports the lost decimals.
+
+## 5. The order of members
+```cpp
+// broken: reads n before it has a value
+#include <cstdio>
+
+struct Buffer {
+    int bytes;
+    int n;
+    explicit Buffer(int count) : n(count), bytes(n * 4) {}
+};
+int main() {
+    Buffer b(10);
+    std::printf("%d\n", b.bytes);
+}
+```
+
+**No output is promised.** Members are initialised in the order of their **declaration**: first `bytes`, then `n`. The order in the list means nothing. So `n * 4` reads a value that does not exist yet, and that is undefined behaviour.
+
+**Correct.** Declare in the order you need, and use the parameter: `bytes(count * 4)`. `-Wall` includes `-Wreorder`, which reports it.
+
+## 6. A text becomes true
+```cpp
+#include <cstdio>
+#include <string>
+
+void log(bool) { std::puts("bool"); }
+void log(const std::string&) { std::puts("string"); }
+
+int main() {
+    log("disk full");
+    log(std::string("disk full"));
+}
+```
+
+```
+bool
+string
+```
+
+**Why.** The literal turns into a `const char*`. From there to `bool` is a **standard** conversion. To `std::string` it is a **user-defined** one, by a constructor. Standard conversions always win.
+
+**Correct.** Add an overload for `const char*` or `std::string_view`, or make the first one a template that accepts only `bool`: `void log(std::same_as<bool> auto b)`.
+
+## 7. A move that copies
+```cpp
+#include <cstdio>
+#include <utility>
+
+struct T {
+    T() = default;
+    T(const T&) { std::puts("copy"); }
+    T(T&&) noexcept { std::puts("move"); }
+};
+void take(T&& t) {
+    [[maybe_unused]] T a = t;
+    [[maybe_unused]] T b = std::move(t);
+}
+int main() {
+    const T fixed;
+    [[maybe_unused]] T x = std::move(fixed);
+    take(T{});
+}
+```
+
+```
+copy
+copy
+move
+```
+
+**Why.** `std::move` only changes the type. From a `const T` it makes a `const T&&`, and that fits only the copy constructor. And inside `take`, `t` **has a name**, so it is an lvalue, although its type is `T&&`.
+
+**Correct.** Do not mark objects as `const` if you want to move from them. Write `std::move(t)` at the last use.
+
+## 8. An exception in the constructor
+```cpp
+#include <cstdio>
+#include <stdexcept>
+
+struct Part {
+    const char* name;
+    explicit Part(const char* n) : name(n) { std::printf("+%s ", name); }
+    ~Part() { std::printf("-%s ", name); }
+};
+struct Car {
+    Part engine{"engine"};
+    Part wheels{"wheels"};
+    Car() { throw std::runtime_error("no paint"); }
+    ~Car() { std::printf("~Car "); }
+};
+int main() {
+    try { Car c; } catch (const std::exception& e) { std::printf("| %s\n", e.what()); }
+}
+```
+
+```
++engine +wheels -wheels -engine | no paint
+```
+
+**Why.** An object exists only when its constructor has finished. So `~Car` never runs. The members were finished, and they are destroyed in reverse order.
+
+**Correct.** Never hold a raw `new` in a constructor that can still fail. Give each resource its own member, such as `std::unique_ptr`.
+
+## 9. A macro that counts twice
+```c
+#include <stdio.h>
+
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define DOUBLE(x) x + x
+
+int main(void) {
+    int i = 5;
+    int m = MAX(i++, 3);
+    printf("%d %d %d\n", m, i, 10 * DOUBLE(2));
+}
+```
+
+```
+6 7 22
+```
+
+**Why.** A macro copies text. `i++` stands in the comparison and again in the result. This is defined, because `?` separates the two. And `10 * 2 + 2` is 22.
+
+**Correct.** A `static inline` function. If it must be a macro: brackets around each argument and around the whole, and never an argument with a side effect.
+
+## 10. Three addresses, one number
+```c
+#include <stdio.h>
+
+int main(void) {
+    int a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    char *base = (char *)a;
+    printf("%d %d %d\n", (int)((char *)(a[0] + 1) - base), (int)((char *)(a + 1) - base), (int)((char *)(&a + 1) - base));
+    printf("%d %d\n", *(*(a + 1) + 2), (int)(sizeof a / sizeof a[0]));
+    int *p = (int *)(&a + 1);
+    printf("%d\n", p[-1]);
+}
+```
+
+```
+4 12 24
+6 2
+6
+```
+
+**Why.** All three start at the same address, but the **type** decides the step: an `int` (4 bytes), a row of three (12), the whole array (24). `&a + 1` points just behind the array, so `p[-1]` is the last element.
+
+**Correct.** The last line is a favourite of interviewers, not of colleagues. Write `a[1][2]`.
+
+## 11. sizeof does not run
+```c
+#include <stdio.h>
+#include <string.h>
+
+static int calls;
+static int next(void) { return ++calls; }
+
+int main(void) {
+    int i = 1;
+    size_t s = sizeof(i = 5) + sizeof(next());
+    char text[] = "ab\0cd";
+    const char *p = text;
+    printf("%d %d %d\n", (int)s, i, calls);
+    printf("%d %d %d\n", (int)sizeof text, (int)strlen(text), (int)(sizeof 'a' + sizeof p));
+}
+```
+
+```
+8 1 0
+6 2 12
+```
+
+**Why.** `sizeof` needs only the **type**, so the assignment and the call never happen. (The one exception is an array with a variable length.) `text` has 6 bytes with the last zero, but `strlen` stops at the first one. And in C, `'a'` is an `int` with 4 bytes. In C++ it is a `char` with 1.
+
+**Correct.** No side effects inside `sizeof`, and none inside `assert` either: with `NDEBUG`, the whole expression is gone.
+
+## 12. Two changes in one call
+```c
+// broken: i is changed twice without an order
+#include <stdio.h>
+
+int main(void) {
+    int i = 1;
+    printf("%d %d\n", i++, i++);
+    int j = 1;
+    j = j++ + ++j;
+    printf("%d\n", j);
+}
+```
+
+**No output is promised.** In C, two changes of the same variable without a **sequence point** between them are undefined behaviour. The comma between arguments is not a sequence point. In C++17, the arguments of a call no longer overlap, so the first line has an unspecified order there, but `j++ + ++j` stays undefined.
+
+**Correct.** One change per statement. If the interviewer insists on a number, say: "GCC warns with `-Wsequence-point`, which is part of `-Wall`. I would fix the line."
+
+## How to answer
+1. First look for undefined behaviour. If you find it, name the rule and stop predicting.
+2. Then ask what the compiler decides (types, overloads, defaults) and what happens at run time (virtual calls).
+3. Name the warning or the tool that finds the mistake.
+
+```real
+Where: Code that moves to a new compiler or a new processor. The programs that "always worked" are the ones with an unclear order or a wrong type.
+Problem: After a compiler upgrade, a parser returned fields in the wrong order. A function was called as `make(read(), read())`, and the new compiler evaluated the arguments in another order.
+Fix: Two variables, two lines. The build uses `-Wall -Wextra -Werror`, and the tests run with two compilers.
+```
+
 @@quiz
 ? Which step reports `undefined reference to 'add'`?
 - The preprocessor
@@ -3732,6 +4588,42 @@ A weak answer: "C++ is the fastest language, so yes."
 - A double free
 - The program was compiled for another CPU
 ! Null plus the offset of the field. The offset even tells you which field.
+? `Base` has `virtual void show(int n = 1)`, `Child` overrides it with `int n = 2`. What does a call through a `Base&` to a `Child` use?
+- The body of `Base` with 1
+- The body of `Child` with 2
++ The body of `Child` with 1
+- It does not compile
+! The function is chosen at run time, the default argument by the compiler from the declared type.
+? Why does a good `push_back` build the new element before it moves the old ones?
+- To save memory
++ The argument may be an element of the same vector
+- The allocator requires this order
+- Moving is slower than copying
+! `v.push_back(v[0])` would read from an element that was already moved away.
+? What is the size of `std::vector<int> v{3, 1};`?
+- 3
++ 2
+- 1
+- 4
+! Curly brackets prefer the constructor with a list. `v(3, 1)` would give three ones.
+? In a ring buffer for one producer and one consumer, which order does the producer need when it stores `tail`?
+- `relaxed`
+- `acquire`
++ `release`
+- None, a `volatile` index is enough
+! Release makes sure that the value in the slot is visible to everybody who reads the new `tail` with acquire.
+? A constructor throws in its body. What is destroyed?
+- Nothing
+- The object, by its destructor
++ The members that were already built, in reverse order
+- Only members that are pointers
+! The object never existed, so its own destructor does not run. A raw pointer member would leak.
+? A hash map with open addressing marks a removed slot simply as free. What goes wrong?
+- The table grows too early
+- Nothing
+- The hash function changes
++ Later keys of the same chain are not found any more
+! The search stops at a free slot. Use a "deleted" mark or move the following entries back.
 
 @@qa
 ? {0-1*} What are the stages from a C source file to a running program?
@@ -3960,6 +4852,46 @@ Not when the service mostly waits for a database. Then the language changes a fe
 ! Both free memory at a known time through destructors. C++ trusts me with lifetimes. Rust's compiler checks them: one owner, many readers or one writer, and no reference that lives longer than the value. Use after free and data races do not compile in safe code. Array access is checked at run time.
 
 Rust has `unsafe` for the parts that cannot be proved, and leaks and deadlocks are still possible. C++ has far more existing libraries and code. For an existing C++ system I add tools and move new, exposed parts, such as parsers, first.
+? {1-2} Implement `unique_ptr`. Which parts matter?
+! Copy constructor and copy assignment are deleted. The move takes the pointer and leaves null behind, and it is `noexcept`. The destructor calls the deleter only if the pointer is not null.
+
+`reset` stores the new pointer before it deletes the old one, and the move assignment must survive a move to itself. An empty deleter should cost no memory, for example with `[[no_unique_address]]`.
+? {1-2} Why does `push_back` double the capacity?
+! Growing by a factor makes the total copy work proportional to n, so one push costs O(1) on average. Growing by a fixed number would cost O(n²) in total.
+
+The factor is a choice: 2 in GCC and Clang, 1.5 in MSVC. A smaller factor wastes less memory and can reuse old blocks. If I know the number, I call `reserve`.
+? {1-2} Write `atoi` without undefined behaviour.
+! Skip spaces, read one sign, then the digits. Before each step I check that `n * 10 + digit` still fits, by comparing with the limit divided by ten. A check after the multiplication is too late, because signed overflow is undefined.
+
+I build the number as a negative one, because `INT_MIN` has no positive partner. And I cast to `unsigned char` before `isspace`.
+? {1-2} When does `std::move` copy?
+! When the object is `const`, or when the type has no move constructor. `std::move` is only a cast. `const T&&` does not fit `T(T&&)`, so the copy constructor is taken, without a warning.
+
+The other way round, a parameter `T&& t` is an lvalue inside the function. I must write `std::move(t)` again.
+? {1-2} A constructor throws. Is there a leak?
+! The destructor of the object does not run, but finished members and base classes are destroyed. So members that manage themselves are safe, and a raw `new` stored in a pointer member leaks.
+
+That is the reason for one resource per class, and for `make_unique` instead of `new`.
+? {1-2} What is the danger of `std::string_view`?
+! It does not own the text. If the string dies or reallocates, the view points to old memory. The typical bugs are a view of a temporary and a view that is stored in a class.
+
+I use it for parameters, not for members or return values, unless the lifetime is clear. And it has no zero byte at the end, so it does not fit C functions.
+? {2-3} Design a small `malloc`.
+! A header in front of each block with its size and state. `malloc` rounds up for the alignment, looks for a free block, and splits it if the rest is useful. `free` marks the block and joins it with free neighbours on both sides.
+
+Then I discuss the cost: lists by size against the long search, a tag at the end of a block to find the left neighbour, and a cache per thread against the lock.
+? {2-3} What is type erasure, and how does `std::function` use it?
+! One type on the outside, many types inside. The wrapper holds a pointer to a base with a virtual `call`, and a template class derived from it stores the real lambda.
+
+The price is an indirect call that is rarely inlined, and an allocation for larger lambdas. Small ones are kept inside the object. For a parameter that is only called, a template is faster.
+? {2-3} Your lock-free queue for one producer and one consumer gets a second producer. What breaks?
+! Both producers read the same tail, write to the same slot, and one value is lost. It is a data race as well.
+
+The simple cures are one queue per producer, or a mutex around `push`. A real multi-producer queue needs a compare-and-swap for the place and a sequence number in each slot, so that the consumer does not read a slot that is reserved but not yet written.
+? {2-3} How do you write a generic container in C, and what do you lose against templates?
+! With `void *`, element sizes and function pointers for hash and compare, or with macros that generate the code for each type. The first is one piece of machine code, the second is fast and hard to debug.
+
+With `void *` the compiler cannot check types, and each compare is an indirect call. I also have to care for alignment, and document that pointers into the table are invalid after it grows.
 
 @@sources
 - C reference: arithmetic types, cppreference.com | https://en.cppreference.com/w/c/language/arithmetic_types
@@ -4000,4 +4932,6 @@ Rust has `unsafe` for the parts that cannot be proved, and leaks and deadlocks a
 - C interview questions, CoddyKit | https://www.coddykit.com/interview-questions/c.md
 - C programming interview questions, Hyring | https://hyring.com/jobseeker-toolkit/interview-questions/technical/c-programming
 - C++ interview questions, Devinterview | https://github.com/Devinterview-io/cpp-interview-questions
-
+- Interview questions: Coddy, C++ | https://coddy.tech/interview-questions/cpp
+- Interview questions: PVS-Studio on its own C++ interviews | https://pvs-studio.com/en/blog/posts/cpp/0722/
+- Interview questions: FACE Prep, C | https://faceprep.in/article/commonly-asked-technical-interview-questions-on-c-programming/

@@ -11,7 +11,7 @@ const VIZ = ['viz.js', 'viz-deep.js'].map(f => path.join(root, 'app', f)).filter
 function inline(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${esc(c.replace(/\\\|/g, '|'))}</code>`); return `\u0001${codes.length - 1}\u0001`; });
-  s = esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^\w*])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>');
+  s = esc(s).replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^\w*])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>');
   return s.replace(/\u0001(\d+)\u0001/g, (_, i) => codes[i]);
 }
 
@@ -90,6 +90,20 @@ function code(run) {
   return by.size > 1 ? `<div class="langs">${[...by].map(box).join('')}</div>` : run.map(([lang, text]) => box([lang, `<pre><code>${HL.code(text, lang)}</code></pre>`])).join('');
 }
 
+// Coding problems: "number | title | leetcode-slug | Medium core premium | key idea | follow-up". The follow-up is optional.
+// A task that is not on LeetCode has a short id of its own instead of the number, and "-" as slug.
+// app.js draws the rows. The titles stay in the page text, so that the search finds them.
+let found = [];
+function problems(lines) {
+  const list = lines.map(l => {
+    const [id, t, s, tags, h, f, ...more] = l.split(' | ').map(x => x.trim()), m = (tags || '').match(/^(Easy|Medium|Hard)( core)?( premium)?$/);
+    if (!m || !h || more.length || !(s === '-' ? /^[a-z][a-z0-9-]+$/ : /^\d+$/).test(id) || !/^(-|[a-z0-9-]+)$/.test(s)) throw new Error('Bad problem line: ' + l);
+    return Object.assign({ id, t: esc(t), d: m[1], h: inline(h) }, s !== '-' && { s }, m[2] && { core: 1 }, m[3] && { paid: 1 }, f && { f: inline(f) });
+  });
+  found.push(...list);
+  return `<div class="probs" data-n="${list.length}">${list.map(p => p.t).join('. ')}.</div>`;
+}
+
 function md(src) {
   const L = src.split('\n'); let o = '', i = 0;
   while (i < L.length) {
@@ -114,7 +128,7 @@ function md(src) {
       if (HL.PLAIN[m[1]]) { o += `<div class="code" data-lang="${HL.PLAIN[m[1]]}"><pre><code>${HL.code(b.join('\n'), m[1])}</code></pre></div>`; continue; }
       const f = b.filter(s => s.trim());
       if (m[1] === 'viz' && !VIZ.includes(m[2])) throw new Error('Unknown interactive: ' + m[2]);
-      o += m[1] === 'viz' ? `<div class="viz" data-viz="${m[2]}"></div>` : m[1] === 'real' ? real(f) : blocks[m[1]] ? blocks[m[1]](f) : m[1] === 'seq' ? seq(f) : m[1] === 'flow' ? flow(f) : `<pre><code>${esc(b.join('\n'))}</code></pre>`;
+      o += m[1] === 'viz' ? `<div class="viz" data-viz="${m[2]}"></div>` : m[1] === 'problems' ? problems(f) : m[1] === 'real' ? real(f) : blocks[m[1]] ? blocks[m[1]](f) : m[1] === 'seq' ? seq(f) : m[1] === 'flow' ? flow(f) : `<pre><code>${esc(b.join('\n'))}</code></pre>`;
     } else if ((m = l.match(/^(#{2,3}) (.*)/))) { o += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; i++; }
     else if (l.startsWith('> ')) { const b = []; while (i < L.length && L[i].startsWith('>')) b.push(L[i++].replace(/^> ?/, '')); o += `<aside>${inline(b.join(' '))}</aside>`; }
     else if (l.startsWith('|')) {
@@ -140,7 +154,12 @@ const topics = fs.readdirSync(dir).filter(f => f.endsWith('.md') && (!only || f 
     t.title = head.match(/^# (.*)/)[1]; t.summary = head.match(/^> (.*)/m)[1];
     for (const p of parts) {
       const nl = p.indexOf('\n'), tag = p.slice(0, nl).trim(), body = p.slice(nl + 1);
-      if (tag.startsWith('lesson ')) t.lessons.push({ title: tag.slice(7), html: md(body), minutes: Math.max(3, Math.round(body.split(/\s+/).length / 130)) });
+      if (tag.startsWith('lesson ')) {
+        found = [];
+        const l = { title: tag.slice(7), html: md(body), minutes: Math.max(3, Math.round(body.replace(/^```problems[\s\S]*?^```/gm, '').split(/\s+/).length / 130)) };
+        if (found.length) l.problems = found;
+        t.lessons.push(l);
+      }
       else if (tag === 'sources') for (const s of body.trim().split('\n')) {
         const m = s.match(/^- (.+) \| (https:\/\/\S+)$/);
         if (!m) throw new Error('Bad source line: ' + s);
@@ -168,5 +187,8 @@ const topics = fs.readdirSync(dir).filter(f => f.endsWith('.md') && (!only || f 
 });
 if (only && !topics.length) { console.error('No such file in notes: ' + only); process.exit(1); }
 if (!only) fs.writeFileSync(path.join(root, 'app', 'data.js'), 'window.TOPICS = ' + JSON.stringify(topics) + ';\n');
+// The same problem may stand in several lessons, but always with the same facts
+const seen = {};
+for (const p of topics.flatMap(t => t.lessons.flatMap(l => l.problems || []))) { const k = [p.t, p.s, p.d, p.paid].join(); if ((seen[p.id] = seen[p.id] || k) !== k) { console.error('Problem ' + p.id + ' is written in two ways'); process.exit(1); } }
 const sum = k => topics.reduce((n, t) => n + t[k].length, 0);
-console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions`);
+console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions, ${Object.keys(seen).length} coding problems`);

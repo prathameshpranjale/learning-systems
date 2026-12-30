@@ -6,7 +6,7 @@ Open `index.html` in a browser (double-click it). It works offline.
 - `app/`: the interface, plus `vendor/sql-asm.js` (sql.js 1.10.3, MIT licence) for the SQL lab.
 - `tools/build.js`: rebuilds the app after you edit the notes. Run `node tools/build.js`.
 
-Progress is stored in the browser you use. Clearing site data or changing browser resets it.
+Progress is stored in the browser you use, also the “Solved” marks of the coding problems. Clearing site data or changing browser resets it.
 
 ## Note format
 `@@lesson Title` starts a lesson, `@@quiz` a quiz and `@@qa` the interview questions.
@@ -16,6 +16,12 @@ Each interview question starts with a level: `? {0-1} ...`, `{1-2}` or `{2-3}` y
 
 Add new lessons and questions at the end of their section. Progress is stored by position, so reordering mixes it up.
 Check one file with `node tools/build.js --check 02-dns.md`.
+
+## Coding problems
+A fence with `problems` lists them, one per line: `146 | LRU Cache | lru-cache | Medium core | key idea | follow-up`.
+The parts are the LeetCode number, the title, the last part of the LeetCode address, the level (`Easy`, `Medium` or `Hard`, then `core` for “Do first”, then `premium`), the key idea and an optional follow-up.
+A task that is not on LeetCode has a short id of its own, such as `t-pool`, and `-` instead of the address.
+The page “Coding problems” collects them from all lessons. “Solved” is stored by number or id, so rows may move. The same problem in two lessons needs the same title, address and level.
 
 ## Run it on localhost
 Double-click `start.bat`, or run `node tools/serve.js`, then open http://localhost:4321.

@@ -2959,6 +2959,696 @@ Then a crash loses the invoice, and nobody notices. A duplicate is annoying. A m
 A weak answer: "Kafka would solve it."
 
 > At the end, name one thing you would measure first and one risk you would accept. It shows that you decide, and do not only list facts.
+
+@@lesson Coding round: implement it in Python
+In a Python interview you are often asked to build a piece of the language or its library yourself: a decorator, a cache, an iterator. The interviewer wants to see closures, generators and `asyncio` in use, not a sorting algorithm.
+
+## The tasks
+Try each one for 25 minutes. Then compare it with the solution below.
+
+```problems
+py-retry | Retry decorator with backoff, for sync and async functions | - | Hard core | Three levels of functions: settings, function, call. Choose the async wrapper with inspect.iscoroutinefunction. | How do you stop a million clients from retrying at the same moment?
+py-ttl-cache | lru_cache with a time limit, from scratch | - | Medium core | An OrderedDict from key to (value, end time). The clock is a parameter, so tests need no sleep. | Two threads ask for the same missing key. What happens?
+py-context | A transaction as a context manager, both ways | - | Medium core | `__exit__` gets the exception and returns False to pass it on. With @contextmanager, the yield needs try and except. | How do you write it for async with?
+py-pipeline | A lazy pipeline for a file that does not fit in memory | - | Medium core | Each stage is a generator that takes an iterable and yields. Only one line and one batch are in memory. | Where is the file closed if the reader stops early?
+py-descriptor | Reusable validation with a descriptor | - | Medium | `__set_name__` tells the field its name, `__set__` checks and stores in the instance dictionary. | Why does the value not live in the descriptor itself?
+py-flatten | Flatten a nested list lazily, at any depth | - | Medium core | A stack of iterators. It has no recursion limit and looks at one element at a time. | Support hasNext without losing an element.
+py-pool | Async worker pool with a limit and results in order | - | Hard core | A semaphore in each task limits the running ones. A TaskGroup cancels the rest after an error. | The input has ten million items. Why is one task per item wrong now?
+```
+
+## Retry with backoff, for both kinds of functions
+A simple retry decorator is in the lesson about functions. The interview version must also wait longer each time, work with `async def`, and retry only errors that can go away.
+
+```python
+import asyncio, functools, inspect, random, time
+
+def retry(times=3, base=0.1, cap=5.0, on=(ConnectionError, TimeoutError), sleep=time.sleep, asleep=asyncio.sleep):
+    if times < 1:
+        raise ValueError("times must be at least 1")
+
+    def pause(attempt):                                  # full jitter: 0 up to base * 2^attempt
+        return random.uniform(0, min(cap, base * 2 ** attempt))
+
+    def decorate(fn):
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def wrapper(*args, **kwargs):
+                for attempt in range(times):
+                    try:
+                        return await fn(*args, **kwargs)     # await inside the try
+                    except on:
+                        if attempt == times - 1:
+                            raise                            # keeps the original traceback
+                    await asleep(pause(attempt))
+        else:
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                for attempt in range(times):
+                    try:
+                        return fn(*args, **kwargs)
+                    except on:
+                        if attempt == times - 1:
+                            raise
+                    sleep(pause(attempt))
+        return wrapper
+    return decorate
+
+calls = []
+
+@retry(times=3, base=0.001)
+def flaky():
+    calls.append("sync")
+    if len(calls) < 3:
+        raise ConnectionError("down")
+    return "ok"
+
+@retry(times=2, base=0.001)
+async def broken():
+    calls.append("async")
+    raise TimeoutError("slow")
+
+@retry()
+def bug():
+    calls.append("bug")
+    raise KeyError("no retry for this")
+
+print(flaky(), calls)
+calls.clear()
+for action in (lambda: asyncio.run(broken()), bug):
+    try:
+        action()
+    except Exception as e:
+        print(type(e).__name__, calls)
+```
+
+```
+ok ['sync', 'sync', 'sync']
+TimeoutError ['async', 'async']
+KeyError ['async', 'async', 'bug']
+```
+
+**Points to say aloud**
+- If you wrap an `async def` with the sync version, `fn()` only creates a coroutine. It never fails inside the `try`, so nothing is ever retried.
+- `asyncio.CancelledError` is not in the list, so a cancelled task stops at once.
+- Random waiting (jitter) spreads the clients. Without it, all of them come back at the same moment.
+- Retry only what is safe to do twice.
+
+## A cache with a size and a time limit
+`functools.lru_cache` has no expiry time. Interviewers ask for the version that has one.
+
+```python
+import functools, threading, time
+from collections import OrderedDict
+
+def ttl_cache(maxsize=128, ttl=60.0, clock=time.monotonic):
+    def decorate(fn):
+        data, lock, gap = OrderedDict(), threading.Lock(), object()
+        stats = {"hits": 0, "misses": 0}
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            key = (args, gap, tuple(sorted(kwargs.items())))    # gap: f(("a", 1)) is not f(a=1)
+            with lock:
+                entry = data.get(key)
+                if entry and entry[1] > clock():
+                    data.move_to_end(key)
+                    stats["hits"] += 1
+                    return entry[0]
+                stats["misses"] += 1
+            value = fn(*args, **kwargs)                         # outside the lock: it may be slow
+            with lock:
+                data[key] = (value, clock() + ttl)
+                data.move_to_end(key)
+                while len(data) > maxsize:
+                    data.popitem(last=False)
+            return value
+
+        def clear():
+            with lock:
+                data.clear()
+
+        wrapper.cache_clear, wrapper.stats = clear, stats
+        return wrapper
+    return decorate
+
+now = [0.0]                                                     # a clock that the test controls
+
+@ttl_cache(maxsize=2, ttl=10, clock=lambda: now[0])
+def load(user, *, lang="en"):
+    print("  loading", user)
+    return f"{user}/{lang}"
+
+load(1); load(1)
+now[0] = 11
+load(1)                                                         # too old: loaded again
+load(2); load(3); load(1)                                       # 1 was the oldest and had to go
+print(load.stats)
+```
+
+```
+  loading 1
+  loading 1
+  loading 2
+  loading 3
+  loading 1
+{'hits': 1, 'misses': 5}
+```
+
+**Follow-ups**
+- *Two threads miss at the same time?* Both call `fn`. The cure is one lock or one future per key, so that the second thread waits for the first.
+- *Unhashable arguments?* `TypeError`, as with `lru_cache`. That is better than a wrong key.
+- *Why `monotonic`?* The wall clock can jump back, and then entries live too long.
+- *Expired entries that nobody asks for?* They stay until the size limit pushes them out. Say it, and offer a cleanup.
+
+## A context manager, both ways
+**Task.** Changes to a dictionary must be undone if the block fails.
+
+```python
+from contextlib import contextmanager
+
+class Transaction:
+    def __init__(self, data):
+        self.data = data
+
+    def __enter__(self):
+        self.backup = dict(self.data)
+        return self.data
+
+    def __exit__(self, kind, error, trace):
+        if kind is not None:
+            self.data.clear()
+            self.data.update(self.backup)
+        return False                         # False: the exception goes on
+
+@contextmanager
+def transaction(data):
+    backup = dict(data)
+    try:
+        yield data                           # the block runs here
+    except BaseException:                    # also KeyboardInterrupt and cancellation
+        data.clear()
+        data.update(backup)
+        raise                                # without this line the error is swallowed
+
+for make in (Transaction, transaction):
+    stock = {"tea": 5}
+    with make(stock) as s:
+        s["tea"] -= 1
+    try:
+        with make(stock) as s:
+            s["tea"] = 0
+            raise ValueError("payment failed")
+    except ValueError as e:
+        print(make.__name__, stock, "-", e)
+```
+
+```
+Transaction {'tea': 4} - payment failed
+transaction {'tea': 4} - payment failed
+```
+
+- The most common mistake in the generator version is a `yield` without `try`. The code after it then never runs after an error.
+- `dict(data)` is a shallow copy. A list inside would keep its changes. Ask if the values can be changed.
+- Use the class if the object has state or methods, and the generator for a few lines.
+
+## A lazy pipeline
+**Task.** A log of 50 GB. Send the slow requests to a database in batches.
+
+```python
+from itertools import batched, islice
+
+def parse(lines):
+    for number, line in enumerate(lines, 1):
+        try:
+            path, ms = line.split()
+            yield path, int(ms)
+        except ValueError:
+            print("  skip line", number)
+
+def slow(rows, limit):
+    return (row for row in rows if row[1] > limit)
+
+def source(n):
+    try:
+        for i in range(n):
+            yield "broken" if i == 2 else f"/p{i} {i * 100}"
+        print("  source: read to the end")
+    finally:
+        print("  source: closed")
+
+lines = source(1_000_000)
+batches = batched(slow(parse(lines), 300), 2)       # nothing has run yet
+for batch in islice(batches, 2):
+    print(batch)
+lines.close()                                       # we stopped early: close it ourselves
+```
+
+```
+  skip line 3
+(('/p4', 400), ('/p5', 500))
+(('/p6', 600), ('/p7', 700))
+  source: closed
+```
+
+Only eight of a million lines were read. Each stage asks the one before for the next item.
+
+*Who closes the file if we stop early?* In CPython, the generator is closed when its last reference goes away. Do not depend on that. Open the file with `with` **outside** the pipeline, or call `close()`.
+
+## Validation with a descriptor
+**Task.** `price` must be positive, `name` must not be empty. Write each rule once and use it in many classes.
+
+```python
+class Checked:
+    def __init__(self, test, message):
+        self.test, self.message = test, message
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self                              # Product.price gives the descriptor
+        try:
+            return obj.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(self.name) from None
+
+    def __set__(self, obj, value):
+        if not self.test(value):
+            raise ValueError(f"{self.name} {self.message}, got {value!r}")
+        obj.__dict__[self.name] = value              # in the object, not in the descriptor
+
+positive = lambda: Checked(lambda v: isinstance(v, int) and v > 0, "must be a positive integer")
+
+class Product:
+    name = Checked(lambda v: isinstance(v, str) and v.strip() != "", "must not be empty")
+    cents = positive()
+    stock = positive()
+
+    def __init__(self, name, cents, stock):
+        self.name, self.cents, self.stock = name, cents, stock
+
+a, b = Product("tea", 300, 5), Product("rice", 150, 9)
+print(a.cents, b.cents)
+try:
+    a.cents = -1
+except ValueError as e:
+    print(e, "| still", a.cents)
+```
+
+```
+300 150
+cents must be a positive integer, got -1 | still 300
+```
+
+One descriptor object serves **all** products, because it lives in the class. If it stored the value in itself, `a.cents` would change when `b` is created. That is the bug interviewers wait for. Also: `isinstance(True, int)` is true, so `True` passes. Ask if that matters.
+
+## Flatten a nested list
+This is LeetCode 341 with plain lists. The recursive version with `yield from` is three lines, but it stops at a depth of about 1,000.
+
+```python
+def flatten_short(items):
+    for x in items:
+        if isinstance(x, list):
+            yield from flatten_short(x)
+        else:
+            yield x
+
+class Flatten:
+    def __init__(self, items):
+        self.stack = [iter(items)]
+        self.ready = []                    # at most one value, found by has_next
+
+    def has_next(self):
+        while self.stack and not self.ready:
+            for x in self.stack[-1]:       # takes one element
+                if isinstance(x, list):
+                    self.stack.append(iter(x))
+                else:
+                    self.ready.append(x)
+                break
+            else:
+                self.stack.pop()           # this list is finished
+        return bool(self.ready)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.has_next():
+            raise StopIteration
+        return self.ready.pop()
+
+data = [1, [2, [], [3, [4]]], [[]], 5]
+print(list(flatten_short(data)), list(Flatten(data)))
+
+deep = [7]
+for _ in range(50_000):
+    deep = [deep]
+print(list(Flatten(deep)))
+try:
+    list(flatten_short(deep))
+except RecursionError:
+    print("RecursionError")
+while deep and isinstance(deep, list):     # take it apart step by step
+    deep = deep[0]
+```
+
+```
+[1, 2, 3, 4, 5] [1, 2, 3, 4, 5]
+[7]
+RecursionError
+```
+
+`has_next` may be called several times in a row. It must not lose a value, so the value waits in `ready`. Empty lists are why the work belongs in `has_next` and not in `next`. The cost is O(1) per element on average, and the memory is the depth.
+
+## An async worker pool
+**Task.** Fetch many pages, at most n at once, results in the order of the input, and stop everything after the first error.
+
+```python
+import asyncio
+
+async def map_limited(fn, items, limit):
+    items = iter(items)
+    results = {}
+    count = 0
+
+    async def worker():
+        nonlocal count
+        for item in items:                       # all workers share one iterator
+            index, count = count, count + 1      # no await between: no other worker can come in
+            results[index] = await fn(item)
+
+    async with asyncio.TaskGroup() as group:     # an error cancels the other workers
+        for _ in range(limit):
+            group.create_task(worker())
+    return [results[i] for i in range(count)]
+
+running = peak = 0
+
+async def fetch(n):
+    global running, peak
+    running += 1
+    peak = max(peak, running)
+    try:
+        await asyncio.sleep(0.001 * (5 - n % 5))
+        if n == 99:
+            raise RuntimeError("page 99 is gone")
+        return n * n
+    finally:
+        running -= 1
+
+print(asyncio.run(map_limited(fetch, range(8), limit=3)), "peak", peak)
+try:
+    asyncio.run(map_limited(fetch, [1, 99, 2], limit=3))
+except* RuntimeError as group:
+    print(group.exceptions, "running", running)
+```
+
+```
+[0, 1, 4, 9, 16, 25, 36, 49] peak 3
+(RuntimeError('page 99 is gone'),) running 0
+```
+
+The short answer is a semaphore and `gather`. But it creates one task per item, so ten million items mean ten million tasks in memory. With workers there are only `limit` tasks, and the input is read as it is needed.
+
+**Follow-ups**: *Time limit per item?* `async with asyncio.timeout(5)` around the call. *One error must not stop the rest?* Catch it in the worker and store it as the result. *Why is there no lock around `count`?* Tasks switch only at an `await`.
+
+## Mistakes that cost points
+- No `functools.wraps`, so every function is called `wrapper`.
+- `except Exception: pass`. It hides the bug that you will be asked about next.
+- `time.sleep` in an async function. The whole loop stands still.
+- A real `sleep` in the test. Pass the clock or the sleep function as a parameter.
+
+## Problems on LeetCode
+Solve these in Python, with the language feature that is named in the key idea.
+
+```problems
+341 | Flatten Nested List Iterator | flatten-nested-list-iterator | Medium core | A generator with yield from is three lines, but it must be able to look ahead for hasNext.
+146 | LRU Cache | lru-cache | Medium core | OrderedDict with move_to_end is short. Be ready to write the linked list by hand as well.
+722 | Remove Comments | remove-comments | Medium | A state machine over the characters: normal, line comment, block comment. No regular expression.
+```
+
+```real
+Where: Shared helper packages in a company: retry, caching, transactions and limits are written once and used by all services.
+Problem: A helper decorator was written for normal functions. Later a team put it on `async def` functions. Nothing failed, but no call was ever tried again, and it was noticed only during an outage of the partner.
+Fix: Check with `inspect.iscoroutinefunction` and return the matching wrapper. Test the helper with a sync and an async function that fail twice.
+Problem: After a short outage, all clients retried after exactly 1, 2 and 4 seconds. The partner went down again at each wave.
+Fix: Random waiting times, a limit for the number of attempts, and no retry in more than one layer.
+```
+
+@@lesson What does this print, and why? Python
+Interviewers show five lines and ask for the output. The answer matters less than the rule behind it. Cover the output, say your guess and the reason, then compare. All outputs below come from Python 3.14.
+
+## 1. Plus-equals on a class attribute
+```python
+class Basket:
+    count = 0
+    items = []
+
+    def add(self, x):
+        self.count += 1
+        self.items += [x]
+
+a, b = Basket(), Basket()
+a.add("tea")
+b.add("rice")
+print(a.count, b.count, Basket.count)
+print(a.items, b.items, Basket.items)
+```
+
+```
+1 1 0
+['tea', 'rice'] ['tea', 'rice'] ['tea', 'rice']
+```
+
+**Why.** `self.count += 1` reads the class attribute and then **stores in the instance**. For the list, `+=` first changes the shared list in place, and then stores the same list in the instance.
+
+**Correct.** Create both in `__init__`: `self.count, self.items = 0, []`.
+
+## 2. An error, and still a change
+```python
+t = (1, [2])
+try:
+    t[1] += [3]
+except TypeError as e:
+    print("TypeError:", e)
+print(t)
+```
+
+```
+TypeError: 'tuple' object does not support item assignment
+(1, [2, 3])
+```
+
+**Why.** `t[1] += [3]` has three steps: read `t[1]`, extend the list in place (this works), store the result in `t[1]` (this fails).
+
+**Correct.** `t[1].append(3)` or `t[1].extend([3])`: no assignment to the tuple. Better: do not keep lists in tuples.
+
+## 3. A generator that sees the future
+```python
+source = [1, 2, 3, 4]
+allowed = {1, 2}
+g = (x for x in source if x in allowed)
+source = [2, 3, 30]
+allowed = {3, 4}
+print(list(g))
+```
+
+```
+[3, 4]
+```
+
+**Why.** The first iterable (`source`) is evaluated at once, when the generator is made. Everything else, also `allowed`, is looked up when the generator runs.
+
+**Correct.** Use a list if the inputs can change, or a function that takes both as arguments.
+
+## 4. Deleting while iterating
+```python
+nums = [1, 2, 2, 3, 2, 2]
+for n in nums:
+    if n == 2:
+        nums.remove(n)
+print(nums)
+```
+
+```
+[1, 3, 2, 2]
+```
+
+**Why.** The loop keeps an index. After a removal, everything moves one place to the left, and the next element is skipped. `remove` also deletes the **first** 2, not the one you look at.
+
+**Correct.** `nums = [n for n in nums if n != 2]`, or `nums[:] = ...` if others hold the same list. A dict or a set raises `RuntimeError` here, a list stays silent.
+
+## 5. Three keys, one entry
+```python
+d = {1: "int", True: "bool", 1.0: "float"}
+print(d, len(d))
+print({0, False, 0.0}, [True, 1].count(1))
+```
+
+```
+{1: 'float'} 1
+{0} 2
+```
+
+**Why.** `1 == True == 1.0`, and all three have the same hash. So it is one key. The **first key** stays, the **last value** wins.
+
+**Correct.** If types must stay apart, use `(type(k), k)` as the key. `functools.lru_cache` has `typed=True` for this.
+
+## 6. Comparisons in a chain
+```python
+print(1 < 3 == True)
+print((1 < 3) == True)
+print(False == False in [False])
+```
+
+```
+False
+True
+True
+```
+
+**Why.** `a < b == c` means `a < b and b == c`. So the first line asks `3 == True`. `in` and `is` are part of the chain too: the third line is `False == False and False in [False]`.
+
+**Correct.** Use a chain only for ranges, such as `0 <= i < n`. Never compare with `True`.
+
+## 7. The scope of a class body
+```python
+x = 1
+
+class A:
+    x = 2
+    first = [i for i in range(x)]
+    second = [x for i in range(2)]
+
+print(A.first, A.second)
+```
+
+```
+[0, 1] [1, 1]
+```
+
+**Why.** A class body is not an enclosing scope for functions, and a comprehension behaves like a function. Only its **first iterable** is evaluated in the class body. So `range(x)` sees 2, and the `x` in front sees the global 1.
+
+**Correct.** Calculate it outside the class, or in `__init_subclass__` or a method with `cls.x`.
+
+## 8. return, then finally
+```python
+def number():
+    x = 1
+    try:
+        return x
+    finally:
+        x = 2
+
+def things():
+    x = [1]
+    try:
+        return x
+    finally:
+        x.append(2)
+
+print(number(), things())
+```
+
+```
+1 [1, 2]
+```
+
+**Why.** `return x` first evaluates `x` and keeps the object. Then `finally` runs. A new assignment to the name does not matter any more, but a change **inside** the kept object does.
+
+**Correct.** Use `finally` only for cleaning up, never for results.
+
+## 9. The name that disappears
+```python
+def check():
+    e = "start"
+    try:
+        int("x")
+    except ValueError as e:
+        pass
+    return e
+
+try:
+    print(check())
+except UnboundLocalError as err:
+    print(type(err).__name__)
+```
+
+```
+UnboundLocalError
+```
+
+**Why.** At the end of `except ... as e`, Python deletes `e`. Otherwise the exception would hold its traceback, and the traceback all local variables: a reference cycle.
+
+**Correct.** Store it under another name inside the block: `last_error = e`.
+
+## 10. zip eats one too many
+```python
+a, b = iter([1, 2, 3, 4]), iter([10, 20])
+print(list(zip(a, b)), next(a))
+
+a, b = iter([1, 2, 3, 4]), iter([10, 20])
+print(list(zip(b, a)), next(a))
+```
+
+```
+[(1, 10), (2, 20)] 4
+[(10, 1), (20, 2)] 3
+```
+
+**Why.** `zip` takes one item from each iterator, from left to right. In the first case it takes 3 from `a`, sees that `b` is empty, and throws the 3 away.
+
+**Correct.** Put the shorter one first, use `zip(..., strict=True)` to get an error, or `itertools.zip_longest`.
+
+## 11. Not equal to itself
+```python
+nan = float("nan")
+print(nan == nan, nan in [nan], [nan] == [nan])
+print(float("nan") in [float("nan")])
+print(sorted([3, nan, 1]), max(nan, 1), max(1, nan))
+```
+
+```
+False True True
+False
+[3, nan, 1] nan 1
+```
+
+**Why.** `nan` is equal to nothing. But containers check `is` first and only then `==`, so the **same** object is found. Every comparison with `nan` is false, so `sorted` and `max` give results that depend on the order.
+
+**Correct.** Remove it first with `math.isnan(x)`.
+
+## 12. A return that returns nothing
+```python
+def rows(cached):
+    if cached:
+        return [1, 2]
+    yield 3
+
+print(list(rows(False)), list(rows(True)))
+```
+
+```
+[3] []
+```
+
+**Why.** One `yield` anywhere makes the whole function a generator. `return [1, 2]` then only ends it. The list lands in `StopIteration.value`, and nobody looks there.
+
+**Correct.** `yield from [1, 2]` and then `return`, or two functions.
+
+## How to answer
+1. Say which rule applies, before you say the output.
+2. If you are not sure, say what it depends on. "I would never write this, because ..." is a good last sentence.
+3. Name the correct version without being asked.
+
+```real
+Where: Code reviews. Each of these snippets also exists in larger form in real services, usually with more lines between the two halves.
+Problem: A function returned a cached list or a generator, as in number 12. When the cache was warm, the export was empty. No error, no log line, only customers who missed their data.
+Fix: Split the function: one part that decides, one part that yields. A type hint `Iterator[Row]` lets the type checker find the wrong `return`.
+```
+
 @@quiz
 ? What does CPython execute?
 - The source text, line by line
@@ -3200,6 +3890,43 @@ A weak answer: "Kafka would solve it."
 - `httpx.get`, always
 + `checkout.fetch_rate`
 ! Patch the name where it is looked up. The import gave `checkout` its own name for the function.
+? A retry decorator for normal functions is put on an `async def` function. The function raises `TimeoutError`. What happens?
+- It is retried as usual
+- The decorator raises a `TypeError` at import
++ It is never retried
+- The event loop retries it
+! Calling an `async def` function only creates a coroutine. The error comes later, at the `await`, outside the `try` of the decorator.
+? What is printed by `t = (1, [2])`, then `t[1] += [3]` in a `try` that catches `TypeError`, then `print(t)`?
+- `(1, [2])`
++ `(1, [2, 3])`
+- `(1, [3])`
+- Nothing, the tuple is deleted
+! The list is extended in place first. Only the last step, storing it in the tuple, fails.
+? What is `len({1: "a", True: "b", 1.0: "c"})`?
++ 1
+- 2
+- 3
+- A `TypeError`
+! The three keys are equal and have the same hash. The first key stays, and the last value wins.
+? A validation descriptor stores the value in `self.value`. What is wrong?
+- It is too slow
+- `__set_name__` is not called any more
+- The value cannot be read
++ All objects of the class share one value
+! The descriptor lives in the class, so there is only one. Store the value in the dictionary of the object.
+? A function contains `if cached: return [1, 2]` and further down a `yield`. What does `list(f())` give if `cached` is true?
+- `[1, 2]`
+- `[[1, 2]]`
++ `[]`
+- A `SyntaxError`
+! A `yield` anywhere makes it a generator. `return` with a value only ends it.
+? You must process ten million items with asyncio, 50 at a time. Which design is best?
+- One task per item and a semaphore of 50
++ 50 workers that share one iterator
+- `gather` over all items
+- 50 threads with one event loop each
+! With one task per item, ten million tasks are in memory. Workers take the next item only when they are free.
+
 @@qa
 ? {0-1} Is Python compiled or interpreted?
 ! Both. CPython compiles the source to bytecode, automatically and in memory, and for imported modules it keeps the result in a `.pyc` file. Then an interpreter runs the bytecode. Newer versions also specialise the bytecode while it runs, and there is an experimental JIT compiler that is off by default in 3.14.
@@ -3335,6 +4062,47 @@ It is supported since 3.14 but not the default. My plan: check the extensions, r
 ! A lock file with hashes for all packages, also the indirect ones. One internal index, not `--extra-index-url`. Wheels only, because building a source package runs its code. New versions some days later, through a reviewed merge request. A build job without secrets that it does not need.
 ? {2-3} An asyncio service gives one user the data of another. How is that possible?
 ! One known way: a request is cancelled after the command was sent on a shared connection and before the answer was read. If the connection goes back to the pool, the next user reads the old answer. A connection in an unknown state must be closed. Other candidates are a global variable for the current user (use `contextvars`), a mutable default argument, and a cache key without the user.
+? {1-2} Write a decorator that works on both sync and async functions. What is the difficulty?
+! The wrapper must be of the same kind as the function. I check `inspect.iscoroutinefunction(fn)` once, when decorating, and return either a normal wrapper or an `async def` wrapper that awaits inside its `try`.
+
+If I use the normal wrapper for a coroutine function, the call returns at once, so timing measures nothing and errors are never seen.
+? {1-2} How would you add an expiry time to `lru_cache`?
+! I write my own decorator: an `OrderedDict` from the arguments to the value and its end time, a lock, and a clock as a parameter. A read checks the time and moves the key to the end. A write removes the oldest entries above the limit.
+
+A known trick is to pass `int(time.time() // 60)` as an extra argument to a cached function. It is short, but all entries expire at the same moment.
+? {1-2} What does `__exit__` return, and what happens if you get it wrong?
+! A true value means "the exception is handled", so it disappears. `None` or `False` lets it go on. A method that ends with `return True` by habit hides every error in the block.
+
+In a `@contextmanager` function it is the other way round: the exception is raised at the `yield`, and it is swallowed if I catch it and do not raise it again.
+? {1-2} `self.total += 1`, and `total` is a class attribute. What happens?
+! It reads the class attribute, adds one and stores the result in the instance. The class attribute does not change, and every object starts from it.
+
+With a list, `self.items += [x]` changes the shared list as well, because `+=` on a list works in place. That is why state belongs in `__init__`.
+? {1-2} When is each part of a generator expression evaluated?
+! The first iterable at once, everything else when I iterate. So `(x for x in data if x > limit)` keeps the old `data` but uses the `limit` that is valid later.
+
+It also means that an error in the first iterable appears where the generator is made, and an error in the condition much later, where it is used.
+? {1-2} Why do `nan == nan` and `nan in [nan]` give different answers?
+! By the floating point standard, `nan` is not equal to anything. But containers ask "is it the same object, or equal?", and the first part is true.
+
+In practice this breaks `sorted`, `max`, `set` and grouping. I remove `nan` at the border of the system.
+? {2-3} Flatten a list that is nested 100,000 levels deep.
+! Recursion fails at about 1,000 levels. I keep my own stack of iterators: take the next element from the top one, push an iterator if it is a list, and pop when it is finished.
+
+It is lazy, costs O(1) per element on average, and needs memory only for the depth.
+? {2-3} Limit an async program to 20 calls at once. Semaphore or workers?
+! For some hundred items, a semaphore in each task is short and clear. For a very large or endless input I use 20 workers that read from one iterator or a bounded queue, because tasks also cost memory.
+
+Both run in a `TaskGroup`, so an error cancels the rest. And each call gets its own timeout, or 20 hanging calls stop everything.
+? {2-3} Where is a file closed if a generator reads it and the consumer stops early?
+! The generator is paused inside its `with` block. The block ends when the generator is closed: by `close()`, or in CPython when the last reference goes away. With a traceback or a cycle that can be much later.
+
+So I open the file outside and pass it in, or I use `contextlib.closing(gen)`. For async generators it is more important, because cleaning up needs a running loop: `contextlib.aclosing`.
+? {2-3} Your TTL cache is correct, but the database gets 500 equal queries when an entry expires. Why?
+! All requests miss at the same moment, and each one loads the value. This is a cache stampede.
+
+I keep one lock or future per key: the first caller loads, the others wait for its result. Between several servers I also spread the end times randomly, or refresh shortly before the end in the background.
+
 @@sources
 - What's New in Python 3.14 | https://docs.python.org/3/whatsnew/3.14.html
 - What's New in Python 3.15 | https://docs.python.org/3/whatsnew/3.15.html
@@ -3379,3 +4147,5 @@ It is supported since 3.14 but not the default. My plan: check the extensions, r
 - Interview questions: DataCamp | https://www.datacamp.com/blog/top-python-interview-questions-and-answers
 - Interview questions: roadmap.sh | https://roadmap.sh/questions/python
 - Interview questions: Toptal | https://www.toptal.com/developers/python/interview-questions
+- Interview questions: techinterview.org, Python | https://www.techinterview.org/post/3233460381/python-interview-questions/
+- Interview questions: Yakhyo, Python core | https://yakhyo.github.io/blog/2026/05/python-core-interview-questions/

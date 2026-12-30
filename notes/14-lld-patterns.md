@@ -3542,6 +3542,780 @@ Problem: A C++ service registers a lambda that uses `this`, and the object is de
 Fix: Return a subscription object from the register function and keep it as a member. It ends together with the object.
 ```
 
+@@lesson SOLID coding round: five classes to repair
+In this round you get working code that is hard to change. "Refactor it" is the task, but the grade depends on three things: do you name the problem before you type, do you keep the behaviour, and do you stop in time?
+
+## How to work in this round
+```flow
+Read and say what it does > Write one test for today's behaviour > Name the reason to change > Extract one part > Run the test > Stop
+```
+
+| You see | Principle | Sentence for the interviewer |
+|---|---|---|
+| One method validates, calculates, stores and sends | S | "Four teams could ask for a change here." |
+| A growing `switch` on a type | O | "Each new type edits tested code." |
+| A subclass that throws "not supported" | L | "The caller cannot trust the parent type any more." |
+| Empty methods, only there to satisfy an interface | I | "This class depends on methods that it cannot do." |
+| `new SmtpClient()` or `now()` inside a rule | D | "I cannot test this rule without the network or the clock." |
+
+Try each task yourself first. The code shown is one good answer, not the only one.
+
+```problems
+solid-checkout | Repair a checkout class that does everything | - | Medium core | Keep one short method that tells the story, and give each outside effect its own interface. The order of the steps is the hidden question: charge the card before or after the stock? | The payment succeeds, and then saving the order fails. What now?
+solid-discount | A discount engine where rules can be added | - | Medium core | One interface for a rule, a list for the order, and the limit for the total outside the rules. | The shop wants "only the best discount" instead of all of them.
+solid-storage | Find and fix the Liskov violation | - | Medium core | Split reading from writing, and run one contract test against every implementation. | How do you add a storage that is only sometimes writable?
+solid-payment | Split a fat payment interface | - | Medium | One small interface per ability. The caller asks for the ability that it needs in its constructor. | The ability depends on the country of the customer.
+solid-reminder | Make a retrying reminder testable | - | Medium core | Pass the clock, the sender and the waiting in from outside. The test then runs in no time. | Two servers run the same job.
+```
+
+## Task 1: the class that does everything (S and D)
+```java
+// broken: works, but cannot be tested and has four reasons to change
+class Checkout {
+    void pay(Order o) throws Exception {
+        if (o.lines().isEmpty()) throw new IllegalArgumentException("empty");
+        long total = 0;
+        for (Line l : o.lines()) total += l.cents() * l.count();
+        if (o.country().equals("DE")) total = total * 119 / 100;
+        new StripeClient("secret").charge(o.card(), total);
+        DriverManager.getConnection("jdbc:...").createStatement()
+            .execute("insert into orders values (" + o.id() + "," + total + ")");
+        new SmtpClient("mail.shop").send(o.email(), "Thank you!");
+    }
+}
+```
+
+**Say before typing.** "Tax rules, payment provider, database and mail text change for different reasons. I keep the order of the steps in one place, and move the four parts out. I also see an SQL injection and a secret in the code."
+
+```java
+import java.util.*;
+
+record Line(String sku, long cents, int count) {}
+record Order(String id, String country, String email, List<Line> lines) {}
+
+interface Tax { long add(String country, long netCents); }
+interface Payments { void charge(String orderId, long cents); }     // orderId makes a retry safe
+interface Orders { void save(String id, long cents, String state); }
+interface Mailer { void thank(String email); }
+
+class Checkout {
+    private final Tax tax; private final Payments payments; private final Orders orders; private final Mailer mailer;
+    Checkout(Tax t, Payments p, Orders o, Mailer m) { tax = t; payments = p; orders = o; mailer = m; }
+
+    long pay(Order o) {
+        if (o.lines().isEmpty()) throw new IllegalArgumentException("empty order");
+        long net = o.lines().stream().mapToLong(l -> Math.multiplyExact(l.cents(), (long) l.count())).sum();
+        long total = tax.add(o.country(), net);
+        orders.save(o.id(), total, "PENDING");         // first a trace, then the money
+        payments.charge(o.id(), total);
+        orders.save(o.id(), total, "PAID");
+        try { mailer.thank(o.email()); }
+        catch (RuntimeException e) { System.out.println("mail failed, order stays paid"); }
+        return total;
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        List<String> log = new ArrayList<>();
+        Tax tax = (country, net) -> country.equals("DE") ? net + net * 19 / 100 : net;
+        Checkout c = new Checkout(tax,
+            (id, cents) -> log.add("charge " + cents),
+            (id, cents, state) -> log.add(state),
+            email -> { throw new IllegalStateException("mail server down"); });
+        long total = c.pay(new Order("o1", "DE", "a@example.com", List.of(new Line("pen", 250, 4))));
+        assert total == 1190;
+        assert log.equals(List.of("PENDING", "charge 1190", "PAID")) : log;
+        System.out.println(log);
+    }
+}
+```
+
+**What earns the points**
+- The method still reads like the business process. Do not hide the order of the steps behind five layers.
+- A failed mail must not cancel a paid order.
+- `PENDING` before the charge: after a crash, a job can find open orders and ask the payment provider.
+- No interface for the sum. It is a plain calculation without outside effects.
+
+## Task 2: a discount engine (O)
+**Task.** "10% for members, 5 euros off from 50 euros, every third pen free. Marketing sends new rules each month. The total discount may never be more than 30%."
+
+The common answer is an interface with `apply(price)`. The better answer sees two more questions: in which **order** do rules run, and who owns the **limit**?
+
+```java
+import java.util.*;
+
+record Item(String sku, long cents, int count) {}
+record Cart(boolean member, List<Item> items) {
+    long total() { return items.stream().mapToLong(i -> i.cents() * i.count()).sum(); }
+}
+
+interface Discount { long cents(Cart cart, long priceNow); }        // how much to take off
+
+record MemberPercent(int percent) implements Discount {
+    public long cents(Cart c, long now) { return c.member() ? now * percent / 100 : 0; }
+}
+record AmountOff(long from, long off) implements Discount {
+    public long cents(Cart c, long now) { return now >= from ? off : 0; }
+}
+record EveryNthFree(String sku, int n) implements Discount {
+    public long cents(Cart c, long now) {
+        return c.items().stream().filter(i -> i.sku().equals(sku)).mapToLong(i -> i.count() / n * i.cents()).sum();
+    }
+}
+
+class PriceEngine {
+    private final List<Discount> rules; private final int maxPercent;
+    PriceEngine(List<Discount> rules, int maxPercent) { this.rules = List.copyOf(rules); this.maxPercent = maxPercent; }
+    long price(Cart cart) {
+        long start = cart.total(), now = start;
+        for (Discount d : rules) now -= d.cents(cart, now);          // the order is data, not code
+        return Math.max(now, start - start * maxPercent / 100);      // the limit belongs to nobody's rule
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Cart cart = new Cart(true, List.of(new Item("pen", 200, 7), new Item("bag", 5000, 1)));   // 64.00
+        Discount pens = new EveryNthFree("pen", 3), five = new AmountOff(5000, 500), member = new MemberPercent(10);
+        assert new PriceEngine(List.of(pens, five, member), 30).price(cart) == 4950;
+        assert new PriceEngine(List.of(member, pens, five), 30).price(cart) == 4860;   // another order, another price
+        assert new PriceEngine(List.of(new MemberPercent(80)), 30).price(cart) == 4480; // the limit holds
+        System.out.println("ok");
+    }
+}
+```
+
+**Follow-up: "Only the best discount."** Then the way of combining varies too. Make it a second small interface (`Combine`: all in order, or best only). Do it when the question comes, not before.
+
+## Task 3: the storage that lies (L)
+**Task.** "`Archive extends FileStore`, and `Archive.write` throws. Last week the backup job crashed at night. Why, and how do you fix it?"
+
+The backup takes a `FileStore`, and `FileStore` promises that writing works. `Archive` breaks the promise. A check with `instanceof` in the job repairs one caller. A better type makes the mistake impossible to write.
+
+```python
+from abc import ABC, abstractmethod
+
+class Readable(ABC):
+    @abstractmethod
+    def read(self, name: str) -> bytes: ...
+
+class Store(Readable):
+    """Contract: after write(n, d), read(n) returns d. An unknown name raises KeyError."""
+    @abstractmethod
+    def write(self, name: str, data: bytes) -> None: ...
+
+class MemoryStore(Store):
+    def __init__(self):
+        self._files = {}
+    def read(self, name):
+        return self._files[name]
+    def write(self, name, data):
+        self._files[name] = bytes(data)       # a copy: the caller may change its bytearray
+
+class Archive(Readable):                      # it never says that it can write
+    def __init__(self, files):
+        self._files = dict(files)
+    def read(self, name):
+        return self._files[name]
+
+class CountingStore(Store):                   # a decorator must keep the contract too
+    def __init__(self, inner: Store):
+        self.inner, self.writes = inner, 0
+    def read(self, name):
+        return self.inner.read(name)
+    def write(self, name, data):
+        self.inner.write(name, data)
+        self.writes += 1
+
+def check_store_contract(make):
+    """One test for all present and future stores."""
+    s = make()
+    data = bytearray(b"one")
+    s.write("a", data)
+    data[0] = 0
+    assert s.read("a") == b"one", "the store must keep its own copy"
+    s.write("a", b"two")
+    assert s.read("a") == b"two"
+    try:
+        s.read("missing")
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("an unknown name must raise KeyError")
+
+for make in (MemoryStore, lambda: CountingStore(MemoryStore())):
+    check_store_contract(make)
+
+def backup(source: Readable, target: Store, names):
+    for n in names:
+        target.write(n, source.read(n))
+
+target = MemoryStore()
+backup(Archive({"log": b"x"}), target, ["log"])
+assert target.read("log") == b"x"
+assert not isinstance(Archive({}), Store)     # a type checker now rejects backup(..., Archive(...))
+print("ok")
+```
+
+**What earns the points**: the contract test. Most candidates can recite Liskov. Few show how a team checks it for each new class.
+
+## Task 4: the fat payment interface (I)
+**Task.** "`Gateway` has `charge`, `refund`, `subscribe` and `payout`. Cash on delivery can only charge. The other three methods throw or do nothing. Clean up."
+
+```java
+import java.util.*;
+
+interface Charging { String charge(long cents); }
+interface Refunding { void refund(String paymentId, long cents); }
+
+class CardGateway implements Charging, Refunding {
+    private final Map<String, Long> open = new HashMap<>();
+    public String charge(long cents) { String id = "p" + (open.size() + 1); open.put(id, cents); return id; }
+    public void refund(String id, long cents) {
+        long left = open.getOrDefault(id, 0L) - cents;
+        if (cents <= 0 || left < 0) throw new IllegalArgumentException("refund larger than payment");
+        open.put(id, left);
+    }
+}
+class CashOnDelivery implements Charging {
+    public String charge(long cents) { return "cash"; }
+}
+
+class ReturnDesk {                                   // needs one ability, asks for one ability
+    private final Refunding refunds;
+    ReturnDesk(Refunding r) { refunds = r; }
+    void giveBack(String paymentId, long cents) { refunds.refund(paymentId, cents); }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        CardGateway card = new CardGateway();
+        String id = card.charge(1000);
+        ReturnDesk desk = new ReturnDesk(card);
+        desk.giveBack(id, 600);
+        boolean refused = false;
+        try { desk.giveBack(id, 600); } catch (IllegalArgumentException e) { refused = true; }
+        assert refused;
+        // new ReturnDesk(new CashOnDelivery()) does not compile: the error moved from night to build time
+        assert !((Object) new CashOnDelivery() instanceof Refunding);
+        System.out.println("ok");
+    }
+}
+```
+
+**How small should an interface be?** Cut along the callers, not along the methods. If every caller that charges also refunds, one interface with two methods is right.
+
+## Task 5: a rule that sleeps and reads the clock (D)
+**Task.** "Remind customers one day before the appointment. Try three times, wait longer each time. The test for it takes 7 seconds and fails at midnight."
+
+```python
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Protocol
+
+@dataclass(frozen=True)
+class Appointment:
+    id: int
+    email: str
+    at: datetime
+
+class Sender(Protocol):
+    def send(self, email: str, text: str) -> None: ...
+
+class Reminder:
+    def __init__(self, sender: Sender, now: Callable[[], datetime], sleep: Callable[[float], None], tries: int = 3):
+        self._sender, self._now, self._sleep, self._tries = sender, now, sleep, tries
+
+    def run(self, appointments, done: set[int]) -> list[int]:
+        """Sends what is due and returns the ids that failed."""
+        failed, now = [], self._now()                # read the clock once: one run, one time
+        for a in appointments:
+            if a.id in done or not now < a.at <= now + timedelta(days=1):
+                continue
+            if self._try(a):
+                done.add(a.id)
+            else:
+                failed.append(a.id)
+        return failed
+
+    def _try(self, a) -> bool:
+        for n in range(self._tries):
+            try:
+                self._sender.send(a.email, f"See you at {a.at:%H:%M}")
+                return True
+            except ConnectionError:
+                if n + 1 < self._tries:
+                    self._sleep(2 ** n)              # 1, 2, 4 ... but not after the last try
+        return False
+
+class FlakySender:
+    def __init__(self, failures):
+        self.failures, self.sent = failures, []
+    def send(self, email, text):
+        if self.failures > 0:
+            self.failures -= 1
+            raise ConnectionError
+        self.sent.append((email, text))
+
+noon = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
+soon = Appointment(1, "a@example.com", noon + timedelta(hours=20))
+late = Appointment(2, "b@example.com", noon + timedelta(days=3))
+
+waits, done, sender = [], set(), FlakySender(2)
+assert Reminder(sender, lambda: noon, waits.append).run([soon, late], done) == []
+assert waits == [1, 2] and done == {1} and len(sender.sent) == 1
+assert Reminder(sender, lambda: noon, waits.append).run([soon, late], done) == []
+assert len(sender.sent) == 1                         # the second run sends nothing again
+waits.clear()
+assert Reminder(FlakySender(9), lambda: noon, waits.append).run([soon], set()) == [1]
+assert waits == [1, 2]
+print("ok")
+```
+
+In Python a function is enough as a dependency. There is no need for a `Clock` class with one method.
+
+**Follow-up: "Two servers run it."** `done` is in the memory of one process. Write the row "reminder 1 sent" into a table with a unique key before sending, so only one server wins. See “Beyond one process” in Concurrency.
+
+## When to stop
+Interviewers also test the other side: too much. Say no, with a reason, when:
+- an interface has one implementation, no outside effect and no test that needs a fake;
+- a rule changes once a year, and a `switch` with four lines shows all cases at a glance;
+- a class would only pass its call on to another one.
+
+```real
+Where: Any service older than two years has one class with 2,000 lines that everybody is afraid of. Interviewers use it as a source for this round.
+Problem: A team split such a class into 30 small ones in one large change. The behaviour of a rounding rule changed on the way, and invoices were wrong by one cent for two weeks.
+Fix: First fix today's behaviour in tests, including its oddities. Then move one part per change, with the tests green each time. Change behaviour only in a separate step.
+Problem: After that, every class had an interface with exactly one implementation. Following one call meant opening eight files.
+Fix: Keep interfaces at the borders (database, network, time, other teams). Merge the rest again.
+```
+
+@@lesson Mixed rounds: SOLID, algorithms and threads in one task
+Senior interviewers like one task that tests several things at the same time. The first version needs an algorithm. The second needs a clean design. The third needs a lock.
+
+## How such a round grows
+| Minute | The interviewer says | Tests |
+|---|---|---|
+| 0 | "Write a cache with a limit." | Data structure, O(1) |
+| 15 | "Now some customers want another rule for what to remove." | Open/closed, strategy |
+| 25 | "Many threads use it." | Locks, what must be one step |
+| 35 | "How do you test it?" | Dependency inversion, fakes |
+
+So write the first version **simply**, but keep the parts that could vary in one place. Do not announce a strategy pattern in minute 2.
+
+```problems
+mix-cache | Cache with exchangeable eviction rule, thread-safe | - | Hard core | The cache owns the data and the lock. The policy only knows keys, and each of its methods is O(1). | Loading a missing value takes 200 ms. How do you avoid holding the lock?
+mix-expenses | Shared expenses: split rules and fewest payments | - | Hard core | Splitting is a strategy where the parts must add up to the cent. Settling is a greedy algorithm with two heaps. | Is the number of payments always minimal?
+mix-routes | Route finder with exchangeable costs | - | Medium core | Dijkstra does not know what a cost means. It gets a function that must never return a negative number. | Road closed: how do you express "not possible"?
+mix-logger | Asynchronous logger with levels and several targets | - | Hard core | A bounded queue between callers and one writer thread. Targets are an interface, and one failing target must not stop the others. | The queue is full. Block, drop or grow?
+```
+
+## Task 1: a cache with an exchangeable rule
+**Task.** `get`, `put`, a capacity. First "least recently used", then "first in, first out", later "least frequently used". Many threads.
+
+| Decision | Principle | Why |
+|---|---|---|
+| The policy sees keys, never values | S, I | It cannot leak data, and it is easy to test |
+| `evict()` returns the key, the cache deletes it | S | Only one class changes the map |
+| One lock in the cache, none in the policy | S | Map and policy must change in one step |
+| The policy comes in through the constructor | O, D | A new rule needs no change in `Cache` |
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
+
+interface Policy<K> {                       // not thread-safe: the cache calls it under its lock
+    void added(K key);
+    void used(K key);
+    K evict();                              // removes one key from the policy and returns it
+}
+
+class Lru<K> implements Policy<K> {
+    private final LinkedHashSet<K> order = new LinkedHashSet<>();
+    public void added(K k) { order.add(k); }
+    public void used(K k) { order.remove(k); order.add(k); }
+    public K evict() { return order.removeFirst(); }
+}
+class Fifo<K> implements Policy<K> {
+    private final ArrayDeque<K> order = new ArrayDeque<>();
+    public void added(K k) { order.add(k); }
+    public void used(K k) { }
+    public K evict() { return order.remove(); }
+}
+class Lfu<K> implements Policy<K> {
+    private final Map<K, Integer> uses = new HashMap<>();
+    private final Map<Integer, LinkedHashSet<K>> byUses = new HashMap<>();
+    private int min;
+    public void added(K k) { uses.put(k, 1); byUses.computeIfAbsent(1, n -> new LinkedHashSet<>()).add(k); min = 1; }
+    public void used(K k) {
+        int n = uses.merge(k, 1, Integer::sum) - 1;
+        LinkedHashSet<K> old = byUses.get(n);
+        old.remove(k);
+        if (old.isEmpty()) { byUses.remove(n); if (min == n) min++; }
+        byUses.computeIfAbsent(n + 1, x -> new LinkedHashSet<>()).add(k);
+    }
+    public K evict() {
+        LinkedHashSet<K> set = byUses.get(min);
+        K k = set.removeFirst();
+        if (set.isEmpty()) byUses.remove(min);
+        uses.remove(k);
+        return k;                           // min is set again by added(), which always follows
+    }
+}
+
+class Cache<K, V> {
+    private final int capacity; private final Policy<K> policy;
+    private final Map<K, V> data = new HashMap<>();
+    private final ReentrantLock lock = new ReentrantLock();
+    Cache(int capacity, Policy<K> policy) {
+        if (capacity < 1) throw new IllegalArgumentException("capacity");
+        this.capacity = capacity; this.policy = policy;
+    }
+    Optional<V> get(K key) {
+        lock.lock();
+        try {
+            V v = data.get(key);
+            if (v != null) policy.used(key);
+            return Optional.ofNullable(v);
+        } finally { lock.unlock(); }
+    }
+    void put(K key, V value) {
+        Objects.requireNonNull(value);
+        lock.lock();
+        try {
+            if (data.containsKey(key)) { data.put(key, value); policy.used(key); return; }
+            if (data.size() == capacity) data.remove(policy.evict());   // before added(): never evict the new one
+            data.put(key, value);
+            policy.added(key);
+        } finally { lock.unlock(); }
+    }
+    int size() { lock.lock(); try { return data.size(); } finally { lock.unlock(); } }
+}
+
+public class Main {
+    static String survivors(Policy<String> p) {
+        Cache<String, Integer> c = new Cache<>(2, p);
+        c.put("a", 1); c.put("b", 2); c.get("a"); c.get("a"); c.get("b"); c.put("c", 3);
+        StringBuilder s = new StringBuilder();
+        for (String k : List.of("a", "b", "c")) if (c.get(k).isPresent()) s.append(k);
+        return s.toString();
+    }
+    public static void main(String[] args) throws Exception {
+        assert survivors(new Lru<>()).equals("bc");
+        assert survivors(new Fifo<>()).equals("bc");
+        assert survivors(new Lfu<>()).equals("ac");
+        for (Policy<Integer> p : List.<Policy<Integer>>of(new Lru<>(), new Fifo<>(), new Lfu<>())) {
+            Cache<Integer, Integer> c = new Cache<>(50, p);
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                List<Future<?>> jobs = new ArrayList<>();
+                for (int t = 0; t < 8; t++) jobs.add(pool.submit(() -> {
+                    ThreadLocalRandom r = ThreadLocalRandom.current();
+                    for (int i = 0; i < 20_000; i++) {
+                        int k = r.nextInt(200);
+                        c.get(k).ifPresent(v -> { if (v != k * 7) throw new AssertionError(); });
+                        c.put(k, k * 7);
+                    }
+                }));
+                for (Future<?> f : jobs) f.get(20, TimeUnit.SECONDS);
+            }
+            assert c.size() == 50;
+        }
+        System.out.println("ok");
+    }
+}
+```
+
+**The question behind it.** "Can you use a `ConcurrentHashMap` and drop the lock?" Not alone. The map would be safe and the policy would be safe, but not both **together**: between the two calls another thread can remove the key. The invariant "same keys in both" needs one lock. For more speed, split the cache into 16 parts by hash, each with its own lock and policy.
+
+## Task 2: shared expenses
+**Task.** Friends share costs, split equally, by exact amounts or by percent. At the end, print who pays whom, with few payments.
+
+**The trap in the first half**: 100 cents for 3 people is 34 + 33 + 33. If each part is rounded alone, a cent disappears.
+
+**The second half** is an algorithm: reduce everything to one balance per person. Then the one who owes most pays the one who gets most. Each payment brings at least one person to zero, so n people need at most n - 1 payments.
+
+```python
+import heapq
+import random
+from collections import defaultdict
+from typing import Protocol
+
+class Split(Protocol):
+    def parts(self, cents: int) -> dict[str, int]: ...      # must add up to cents
+
+class Weighted:
+    """Equal and percent are the same thing: weights."""
+    def __init__(self, weights: dict[str, int]):
+        if not weights or min(weights.values()) <= 0:
+            raise ValueError("weights must be positive")
+        self._w = dict(weights)
+
+    def parts(self, cents):
+        total, given, seen, out = sum(self._w.values()), 0, 0, {}
+        for name, w in self._w.items():
+            seen += w
+            upto = -(-cents * seen // total)                # round the running sum, not each part
+            out[name], given = upto - given, upto
+        return out
+
+def equal(*names):
+    return Weighted(dict.fromkeys(names, 1))
+
+class Exact:
+    def __init__(self, amounts: dict[str, int]):
+        self._a = dict(amounts)
+    def parts(self, cents):
+        if sum(self._a.values()) != cents:
+            raise ValueError("amounts do not add up")
+        return dict(self._a)
+
+class Ledger:
+    def __init__(self):
+        self.balance = defaultdict(int)                     # plus: gets money, minus: owes
+
+    def add(self, payer: str, cents: int, split: Split):
+        parts = split.parts(cents)                          # may raise: nothing is changed yet
+        if sum(parts.values()) != cents:
+            raise ValueError("a split lost money")          # do not trust new strategies
+        self.balance[payer] += cents
+        for name, c in parts.items():
+            self.balance[name] -= c
+
+def settle(balance: dict[str, int]) -> list[tuple[str, str, int]]:
+    get = [(-c, n) for n, c in balance.items() if c > 0]
+    owe = [(c, n) for n, c in balance.items() if c < 0]
+    heapq.heapify(get); heapq.heapify(owe)
+    out = []
+    while get and owe:
+        g, to = heapq.heappop(get)
+        o, who = heapq.heappop(owe)
+        pay = min(-g, -o)
+        out.append((who, to, pay))
+        if -g > pay: heapq.heappush(get, (g + pay, to))
+        if -o > pay: heapq.heappush(owe, (o + pay, who))
+    return out
+
+assert equal("a", "b", "c").parts(100) == {"a": 34, "b": 33, "c": 33}
+led = Ledger()
+led.add("ann", 9000, equal("ann", "bob", "cem"))
+led.add("bob", 3000, Exact({"ann": 1000, "cem": 2000}))
+print(settle(led.balance))                                  # [('cem', 'ann', 5000)]
+
+rnd = random.Random(3)
+for _ in range(300):
+    led, names = Ledger(), "abcdef"
+    for _ in range(rnd.randrange(1, 12)):
+        who = rnd.sample(names, rnd.randrange(1, 7))
+        led.add(rnd.choice(names), rnd.randrange(1, 9999), Weighted({n: rnd.randrange(1, 9) for n in who}))
+    left = dict(led.balance)
+    pays = settle(left)
+    assert len(pays) <= max(0, sum(1 for c in left.values() if c) - 1)
+    for who, to, c in pays:
+        left[who] += c; left[to] -= c
+    assert not any(left.values())
+```
+
+**Follow-up: "Is that the minimum?"** No, and saying so is worth more than the code. If a group of people adds up to zero among themselves, it needs one payment less. Finding the most such groups is a hard problem (subset sums), solved with bit masks for about 20 people. The greedy answer is good enough for a product.
+
+## Task 3: a route finder
+**Task.** Shortest route. Then: fastest. Then: cheapest, without toll roads, for a truck.
+
+A weak answer adds a `switch (mode)` inside Dijkstra. The algorithm only needs one number per road. What it means comes from outside.
+
+```java
+import java.util.*;
+import java.util.function.ToDoubleFunction;
+
+record Road(String to, double km, double kmh, double toll, double maxTons) {}
+record Route(List<String> stops, double cost) {}
+
+class RouteFinder {
+    static final double CLOSED = Double.POSITIVE_INFINITY;
+    private final Map<String, List<Road>> map;
+    RouteFinder(Map<String, List<Road>> map) { this.map = map; }
+
+    Optional<Route> find(String from, String to, ToDoubleFunction<Road> cost) {
+        record Step(String at, double cost) {}
+        Map<String, Double> best = new HashMap<>(Map.of(from, 0.0));
+        Map<String, String> before = new HashMap<>();
+        PriorityQueue<Step> open = new PriorityQueue<>(Comparator.comparingDouble(Step::cost));
+        open.add(new Step(from, 0));
+        while (!open.isEmpty()) {
+            Step s = open.remove();
+            if (s.cost() > best.get(s.at())) continue;                       // an old entry
+            if (s.at().equals(to)) {
+                LinkedList<String> stops = new LinkedList<>();
+                for (String at = to; at != null; at = before.get(at)) stops.addFirst(at);
+                return Optional.of(new Route(stops, s.cost()));
+            }
+            for (Road r : map.getOrDefault(s.at(), List.of())) {
+                double c = cost.applyAsDouble(r);
+                if (!(c >= 0)) throw new IllegalArgumentException("cost must be 0 or more: " + c);   // also NaN
+                double next = s.cost() + c;
+                if (next < best.getOrDefault(r.to(), CLOSED)) {
+                    best.put(r.to(), next);
+                    before.put(r.to(), s.at());
+                    open.add(new Step(r.to(), next));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        RouteFinder f = new RouteFinder(Map.of(
+            "A", List.of(new Road("B", 10, 50, 0, 3.5), new Road("C", 25, 125, 4, 40)),
+            "B", List.of(new Road("D", 10, 50, 0, 40)),
+            "C", List.of(new Road("D", 5, 100, 0, 40))));
+        ToDoubleFunction<Road> km = Road::km, hours = r -> r.km() / r.kmh();
+        ToDoubleFunction<Road> truck = r -> r.maxTons() < 12 ? RouteFinder.CLOSED : km.applyAsDouble(r);
+        ToDoubleFunction<Road> noToll = r -> r.toll() > 0 ? RouteFinder.CLOSED : hours.applyAsDouble(r);
+        assert f.find("A", "D", km).orElseThrow().stops().equals(List.of("A", "B", "D"));
+        assert f.find("A", "D", hours).orElseThrow().stops().equals(List.of("A", "C", "D"));
+        assert f.find("A", "D", truck).orElseThrow().stops().equals(List.of("A", "C", "D"));
+        assert f.find("A", "D", noToll).orElseThrow().stops().equals(List.of("A", "B", "D"));
+        assert f.find("D", "A", km).isEmpty();
+        boolean refused = false;
+        try { f.find("A", "D", r -> -1); } catch (IllegalArgumentException e) { refused = true; }
+        assert refused;
+        System.out.println("ok");
+    }
+}
+```
+
+**Where Liskov hides here**: "not negative" is part of the contract, although the type `ToDoubleFunction` cannot say it. A cost that breaks it gives wrong routes without any error. So the finder checks it.
+
+## Task 4: an asynchronous logger
+**Task.** Log to the console, a file and a server. Callers must not wait for the network. Nothing may be lost at a normal shutdown.
+
+```python
+import queue
+import threading
+from typing import Protocol
+
+LEVELS = {"DEBUG": 10, "INFO": 20, "ERROR": 40}
+
+class Target(Protocol):
+    def write(self, line: str) -> None: ...
+
+class AtLeast:
+    """A decorator: a target with its own lowest level."""
+    def __init__(self, level: str, inner: Target):
+        self.lowest, self.inner = LEVELS[level], inner
+    def write(self, line):
+        if LEVELS[line.split(" ", 1)[0]] >= self.lowest:
+            self.inner.write(line)
+
+class Logger:
+    _END = object()
+
+    def __init__(self, targets: list[Target], size: int = 1000):
+        self._targets = list(targets)
+        self._queue = queue.Queue(maxsize=size)
+        self._lock = threading.Lock()                # guards closed, dropped, and "closed, then END last"
+        self._closed, self.dropped, self.target_errors = False, 0, 0
+        self._thread = threading.Thread(target=self._run, name="logger")
+        self._thread.start()
+
+    def log(self, level: str, text: str) -> None:
+        if level not in LEVELS:
+            raise ValueError(level)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("logger is closed")
+            try:
+                self._queue.put_nowait(f"{level} {text}")   # never blocks while we hold the lock
+            except queue.Full:
+                self.dropped += 1                    # a slow log server must not stop the shop
+
+    def _run(self):
+        while (line := self._queue.get()) is not self._END:
+            for t in self._targets:
+                try:
+                    t.write(line)
+                except Exception:                    # one broken target, the others go on
+                    self.target_errors += 1
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._queue.put(self._END)                   # after the last line, so all lines are written
+        self._thread.join()
+
+class Memory:
+    def __init__(self):
+        self.lines = []
+    def write(self, line):
+        self.lines.append(line)
+
+class Broken:
+    def write(self, line):
+        raise OSError("server away")
+
+everything, errors = Memory(), Memory()
+log = Logger([Broken(), everything, AtLeast("ERROR", errors)], size=100_000)
+workers = [threading.Thread(target=lambda w=w: [log.log("ERROR" if i % 10 == 0 else "INFO", f"{w}:{i}") for i in range(500)])
+           for w in range(8)]
+for w in workers: w.start()
+for w in workers: w.join()
+log.close(); log.close()                             # closing twice is fine
+assert len(everything.lines) == 4000 and len(errors.lines) == 400
+assert log.target_errors == 4000 and log.dropped == 0
+mine = [int(l.split(":")[1]) for l in everything.lines if l.split(" ")[1].startswith("3:")]
+assert mine == list(range(500))                      # the order of each caller is kept
+
+gate = threading.Event()
+class Slow:
+    def write(self, line):
+        gate.wait(5)
+small = Logger([Slow()], size=2)
+for i in range(10): small.log("INFO", str(i))
+assert small.dropped >= 7                            # 2 in the queue, at most 1 in the writer
+gate.set(); small.close()
+print("ok")
+```
+
+| When the queue is full | Good for | Danger |
+|---|---|---|
+| Block the caller | Audit logs | A slow log server stops the service |
+| Drop and count | Debug and access logs | Lost lines. Show the number in a metric |
+| Grow without a limit | Nothing | The process runs out of memory |
+
+This choice is the core of the task. Ask for it. Then it becomes a parameter.
+
+## Short mixed questions to answer aloud
+1. A `Shape` list needs the total area, a drawing and an export. Methods in the classes, or a visitor? *(What grows: kinds of shapes, or operations?)*
+2. A search with three ways of ranking and a top 10. Where is the heap, and where is the strategy? *(The heap in the search, the comparison outside.)*
+3. A parking lot must find the nearest free spot for 50 entrances at once. *(One heap per size and entrance, one lock, lazy deletion.)*
+4. Undo for a text editor with a limit of 100 steps. *(Command, and a deque that drops the oldest.)*
+5. A plug-in system loads modules that depend on each other. *(Interface for the plug-in, topological sort for the start, reverse order for the stop.)*
+6. A scheduler runs jobs with different repeat rules. *(A heap by time, the rule as a strategy, the clock from outside.)*
+
+## LeetCode problems with a design inside
+Solve them first. Then write the solution again so that a second rule can be added without a change in the main class.
+
+```problems
+1472 | Design Browser History | design-browser-history | Medium core | One list and a current index. A visit cuts off the forward part by moving the end, without deleting. All steps O(1) or O(steps). | Which class would own "private mode"?
+2353 | Design a Food Rating System | design-a-food-rating-system | Medium core | A map from food to (rating, cuisine), and one heap per cuisine with lazy deletion. O(log n) per change. | Split it so that the ranking rule can be exchanged.
+1912 | Design Movie Rental System | design-movie-rental-system | Hard | A sorted set of free copies per movie, one sorted set of all rented copies, and a map with prices. Rent and drop only move entries. O(log n).
+2043 | Simple Bank System | simple-bank-system | Medium | One method that checks an account, used by all three operations. Check both accounts before you change one. | Make it safe for many threads without deadlock.
+355 | Design Twitter | design-twitter | Medium | Users, posts and the feed are three jobs. The feed is a merge of k lists behind its own interface.
+```
+
+```real
+Where: Machine-coding rounds of 60 to 90 minutes, and the second half of many normal coding rounds.
+Problem: A candidate built nine interfaces for the cache in 20 minutes. When the interviewer ran it, `get` did not work yet.
+Fix: First a version that runs and passes three checks. Then the change that was asked for. Point at the place where a new rule would go, and write it only if there is time.
+Problem: Another solution had a perfect LRU, and a lock inside each part. Under load, keys stayed in the policy after they had left the map.
+Fix: Write down the rule that must always hold, "same keys in map and policy". Everything that touches this rule stands under one lock.
+```
+
 @@quiz
 ? A `MetroCard` class has a private balance and a public `setBalance()` without any check. What is missing?
 - Polymorphism
@@ -3754,6 +4528,55 @@ Fix: Return a subscription object from the register function and keep it as a me
 - The behaviour is undefined
 - The program does not compile
 ! Since C++11 the standard promises this. That is why a static local variable is the usual singleton in C++, without a lock of your own.
+? A `Cache` uses a `ConcurrentHashMap` and a thread-safe eviction policy. Why can it still break?
+- `ConcurrentHashMap` loses writes under load
++ Map and policy change in two steps, and another thread can come between them
+- An eviction policy can never be thread-safe
+- Reading from the map needs a lock
+! Two safe parts do not make a safe whole. The rule "same keys in both" needs one lock around both changes.
+? A discount engine runs a list of rules. The total discount may be at most 30%. Where does this limit belong?
+- In each rule
+- In the last rule of the list
++ In the engine, after all rules
+- In the shopping cart
+! No single rule knows what the others did. The limit is about the combination, so the class that combines owns it.
+? Which test finds Liskov violations best?
+- A unit test with mocks for each class
+- A test that checks the class with `instanceof`
++ One contract test that runs against every implementation
+- A load test
+! The contract is the same for all, so the test is too. A new implementation is added to the list and must pass.
+? A route finder takes a cost function. It must work for Dijkstra. What must the finder check?
+- That the cost is a whole number
+- That the function is thread-safe
+- That the cost is smaller than the distance
++ That the cost is never negative
+! Dijkstra gives wrong answers without an error for negative costs. The type cannot express it, so the code checks it.
+? 100 cents are split between three people. Which method never loses a cent?
++ Round the running total, and give each person the difference
+- Round each part to the nearest cent
+- Round each part down
+- Use `double` for the parts
+! Rounding alone gives 33 + 33 + 33 = 99. The running total ends exactly at 100.
+? A class reads the system clock in a business rule. What is the smallest good change?
+- A global variable for the time in tests
+- Wait in the test until the time is right
++ Pass a clock, or a function that returns the time, into the constructor
+- Move the rule into a static method
+! The rule then depends on an abstraction, and the test decides what time it is.
+? An interface has `charge`, `refund` and `payout`. How do you decide where to cut it?
+- One interface per method, always
++ By what the callers use together
+- Alphabetically, to keep it readable
+- By the number of implementations
+! Interface segregation is about clients. Methods that every caller uses together may stay together.
+? The queue of an asynchronous access log is full. What is usually right in a web service?
+- Let the queue grow without a limit
+- Wait until there is space
+- Stop the service
++ Drop the line and count it in a metric
+! Access logs are less important than serving users. For audit logs, the answer would be to wait.
+
 @@qa
 ? {0-1*} What is the difference between encapsulation and abstraction?
 ! **Abstraction** decides what the outside sees: a simple view, such as `card.pay(fare)`. **Encapsulation** keeps the data and its rules together inside and prevents others from breaking them.
@@ -3951,6 +4774,47 @@ I still use the names when I explain the design, because they tell the reason in
 ! In Java a forgotten listener is a memory leak: the list keeps the object alive. In C++ the object can be destroyed while the list still holds a pointer to it. The next call is then undefined behaviour.
 
 So in C++ I return a subscription object that removes the listener in its destructor, or I keep `std::weak_ptr` in the list and lock it before each call.
+? {1-2} You get a 300-line method in the interview and must improve it. What do you do first?
+! I say in one sentence what it does, and I ask which change is coming next. Then I write one or two tests for the present behaviour, because refactoring must not change it.
+
+After that I look for reasons to change: calculation, storage, sending, clock. I extract the calculation first. It has no outside effects, so it is the safest step and gives the most testable code. I run the tests after each step.
+? {2-3} Design a cache whose eviction rule can be exchanged. Who does what?
+! The cache owns the map, the capacity and the lock. The policy only orders keys, with three methods: added, used, evict. `evict` returns the key, and the cache removes the value.
+
+The policy has no lock of its own, because map and policy must change in one step. LRU uses a linked hash set. LFU uses one set per frequency and the smallest frequency. Both are O(1).
+? {2-3} Show me a Liskov violation that has nothing to do with shapes.
+! A cache in front of a store. The store promises "after a write, a read gives the new value". The cache keeps the old value for 60 seconds. The types match and it compiles, but code that writes and reads back is now wrong.
+
+Two repairs: the cache updates its entry on each write, or the weaker promise gets its own type, so that the caller decides with open eyes.
+? {1-2} When does open/closed make code worse?
+! When I guess the wrong axis. If I make payment types pluggable and then the currency rules vary, I have the cost of the abstraction and still edit everywhere.
+
+So I wait for the second real case. With a closed set of cases, a sealed type with an exhaustive `switch` is even better: the compiler shows me every place when a case is added.
+? {2-3} Friends share expenses. How do you compute few payments, and is the result optimal?
+! I reduce all expenses to one balance per person. Then the largest debtor pays the largest creditor, from two heaps, until all are zero. Each payment settles at least one person, so there are at most n - 1. It costs O(n log n).
+
+It is not always the minimum. Groups that add up to zero among themselves save one payment each, and finding the most such groups is NP-hard. For a small group I could do it with bit masks.
+? {1-2} How do you add a new rule to a running system without editing old classes?
+! The rule implements an existing interface and is registered in one place, such as a list in the start code or in the container. That place is edited, and it is the only one. Nothing is closed against every change.
+
+I run the shared contract test against the new rule. In production, I turn it on with a flag for a small part of the users first.
+? {2-3} A logger must never slow the service down. Which decisions do you make?
+! Callers only put a line into a bounded queue. One thread writes to the targets, and it catches errors of each target, so a dead log server does not stop the file.
+
+If the queue is full, I drop and count for normal logs, and block for audit logs. At shutdown, I stop accepting lines, write the rest, and wait with a time limit. A crash can still lose what is in memory, and I say that openly.
+? {1-2} Do functions replace SOLID?
+! They make some of it shorter. A function as a parameter is a strategy and an inverted dependency without an interface file. In Python or modern Java, I use a function when there is one operation and no state.
+
+The questions stay the same: who changes this, what may vary, and what does the caller rely on? A function can break its contract just as a class can.
+? {2-3} Dijkstra with a `switch` for shortest, fastest and cheapest: what is your criticism?
+! The algorithm needs only one number for each edge. The meaning of this number changes for other reasons and more often. So I pass a cost function in, and "closed for trucks" is an infinite cost.
+
+The contract is that a cost is never negative. The type does not show it, so the finder checks it and fails loudly. Without the check, the result would be a wrong route.
+? {1-2} Which SOLID principle do you check first in a code review?
+! Dependency inversion at the borders, because it decides if anything can be tested. If a rule creates its own database client or reads the clock, all other improvements are hard to prove.
+
+After that, single responsibility: I read the class name and ask who would request a change. The other three I look for only where there are subtypes or interfaces.
+
 @@sources
 - Inversion of control containers and dependency injection, Martin Fowler | https://martinfowler.com/articles/injection.html
 - The single responsibility principle, Robert C. Martin | https://blog.cleancoder.com/uncle-bob/2014/05/08/SingleReponsibilityPrinciple.html
@@ -4001,3 +4865,4 @@ So in C++ I return a subscription object that removes the listener in its destru
 - Frequently asked low-level design questions, DEV | https://dev.to/the_lazy_coder/most-frequently-asked-low-level-design-interview-questions-for-software-engineers-3p40
 - Python docs: functools (lru_cache and threads) | https://docs.python.org/3/library/functools.html
 - C++ reference: static local variables | https://en.cppreference.com/w/cpp/language/storage_duration.html
+- doocs: LeetCode problem pages with levels | https://github.com/doocs/leetcode

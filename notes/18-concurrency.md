@@ -2980,6 +2980,2172 @@ Two instances against one real database, 50 requests for the same seat released 
 
 A weak answer: "We use sticky sessions, so the same user always reaches the same server." Two different users want the same seat.
 
+@@lesson Multithreading round 1: the LeetCode problems, solved
+LeetCode has only nine well-known multithreading problems. Together they use nearly every tool that an interviewer expects you to know. This lesson solves eight of them with programs that you can run.
+
+## The method: four questions before you write
+1. **What does each thread wait for?** Write it as one sentence: "bar waits until foo has printed".
+2. **Which variable says so?** A permit in a semaphore, a counter, or a field such as `current`.
+3. **Who changes it, and who must wake up then?** The thread that changes it sends the signal.
+4. **How does every thread end?** The last signal is the one that people forget. Then the program prints everything and still hangs.
+
+| Sentence | Tool |
+|---|---|
+| "After that has happened once" | Latch or event |
+| "We take turns" | One semaphore per thread, only one has a permit at the start |
+| "Whoever fits the current number" | One lock, one condition, `notifyAll` |
+| "Only in groups of three" | Semaphores for the places, a barrier for the group |
+| "Until there is space, until there is an item" | Two semaphores or two conditions |
+| "Until all work is done, and work creates more work" | Count what is still open |
+
+Never wait with an empty loop such as `while (!ready) {}`. It burns a core, and without `volatile` it may never end.
+
+All programs use the same small helper, `together`. It starts the threads, waits at most 5 seconds and fails if one still hangs. Write something like it in an interview too: it shows that you test for deadlocks.
+
+## Print in Order
+**Task.** Three threads call `first`, `second` and `third` in any order. The output must be first, second, third.
+
+Two things happen once, so two latches that open once are enough. A latch that is already open does not stop anybody. So it does not matter who comes first.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    static class Foo {
+        private final CountDownLatch one = new CountDownLatch(1), two = new CountDownLatch(1);
+        void first(Runnable print)  { print.run(); one.countDown(); }
+        void second(Runnable print) throws InterruptedException { one.await(); print.run(); two.countDown(); }
+        void third(Runnable print)  throws InterruptedException { two.await(); print.run(); }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(Step... steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (int i = 0; i < 200; i++) {
+            Foo foo = new Foo();
+            StringBuffer out = new StringBuffer();
+            together(() -> foo.third(() -> out.append("3")),
+                     () -> foo.second(() -> out.append("2")),
+                     () -> foo.first(() -> out.append("1")));
+            assert out.toString().equals("123") : out;
+        }
+    }
+}
+```
+
+```python
+from threading import Event, Thread
+
+class Foo:
+    def __init__(self):
+        self.one, self.two = Event(), Event()
+    def first(self, show):
+        show(); self.one.set()
+    def second(self, show):
+        self.one.wait(); show(); self.two.set()
+    def third(self, show):
+        self.two.wait(); show()
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(5)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+for _ in range(200):
+    foo, out = Foo(), []
+    together(lambda: foo.third(lambda: out.append(3)),
+             lambda: foo.second(lambda: out.append(2)),
+             lambda: foo.first(lambda: out.append(1)))
+    assert out == [1, 2, 3]
+```
+
+**Follow-up:** *Why not `join`?* You do not own the threads here. You only get the three methods.
+
+## Print FooBar Alternately
+**Task.** One thread prints "foo" n times, another one "bar" n times. The output must be "foobarfoobar…".
+
+Two semaphores. The one of foo starts with 1 permit, the one of bar with 0. Each thread takes its own permit and gives one to the **other** thread. There is always exactly one permit in the system, so only one thread can print.
+
+```java
+import java.util.*;
+import java.util.concurrent.Semaphore;
+
+public class Main {
+    static class FooBar {
+        private final int n;
+        private final Semaphore foo = new Semaphore(1), bar = new Semaphore(0);
+        FooBar(int n) { this.n = n; }
+        void foo(Runnable print) throws InterruptedException {
+            for (int i = 0; i < n; i++) { foo.acquire(); print.run(); bar.release(); }
+        }
+        void bar(Runnable print) throws InterruptedException {
+            for (int i = 0; i < n; i++) { bar.acquire(); print.run(); foo.release(); }
+        }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(Step... steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        FooBar fb = new FooBar(1000);
+        StringBuffer out = new StringBuffer();
+        together(() -> fb.bar(() -> out.append("bar")), () -> fb.foo(() -> out.append("foo")));
+        assert out.toString().equals("foobar".repeat(1000));
+    }
+}
+```
+
+```python
+from threading import Semaphore, Thread
+
+class FooBar:
+    def __init__(self, n):
+        self.n = n
+        self.foo_turn, self.bar_turn = Semaphore(1), Semaphore(0)
+    def foo(self, show):
+        for _ in range(self.n):
+            self.foo_turn.acquire(); show(); self.bar_turn.release()
+    def bar(self, show):
+        for _ in range(self.n):
+            self.bar_turn.acquire(); show(); self.foo_turn.release()
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(5)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+fb, out = FooBar(1000), []
+together(lambda: fb.bar(lambda: out.append("bar")), lambda: fb.foo(lambda: out.append("foo")))
+assert "".join(out) == "foobar" * 1000
+```
+
+```cpp
+#include <cassert>
+#include <semaphore>
+#include <string>
+#include <thread>
+
+class FooBar {
+    int n_;
+    std::binary_semaphore foo_{1}, bar_{0};
+public:
+    explicit FooBar(int n) : n_(n) {}
+    template <class F> void foo(F print) {
+        for (int i = 0; i < n_; ++i) { foo_.acquire(); print(); bar_.release(); }
+    }
+    template <class F> void bar(F print) {
+        for (int i = 0; i < n_; ++i) { bar_.acquire(); print(); foo_.release(); }
+    }
+};
+
+int main() {
+    FooBar fb(1000);
+    std::string out, want;                       // no lock needed: the permit protects it
+    {
+        std::jthread b([&] { fb.bar([&] { out += "bar"; }); });
+        std::jthread a([&] { fb.foo([&] { out += "foo"; }); });
+    }
+    for (int i = 0; i < 1000; ++i) want += "foobar";
+    assert(out == want);
+}
+```
+
+**Follow-up:** *Why does one mutex not work here?* In most languages only the thread that locked a mutex may unlock it. And a mutex does not know whose turn it is: foo could take it twice in a row.
+
+## Print Zero Even Odd
+**Task.** One thread prints zeros, one the even numbers, one the odd numbers. For n = 5 the output is 0102030405.
+
+The zero thread goes first in every round and knows the number that comes next. So it decides who gets the permit.
+
+```java
+import java.util.*;
+import java.util.concurrent.Semaphore;
+import java.util.function.IntConsumer;
+
+public class Main {
+    static class ZeroEvenOdd {
+        private final int n;
+        private final Semaphore zero = new Semaphore(1), even = new Semaphore(0), odd = new Semaphore(0);
+        ZeroEvenOdd(int n) { this.n = n; }
+        void zero(IntConsumer print) throws InterruptedException {
+            for (int i = 1; i <= n; i++) {
+                zero.acquire();
+                print.accept(0);
+                (i % 2 == 0 ? even : odd).release();
+            }
+        }
+        void even(IntConsumer print) throws InterruptedException {
+            for (int i = 2; i <= n; i += 2) { even.acquire(); print.accept(i); zero.release(); }
+        }
+        void odd(IntConsumer print) throws InterruptedException {
+            for (int i = 1; i <= n; i += 2) { odd.acquire(); print.accept(i); zero.release(); }
+        }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(Step... steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (int n : new int[] {0, 1, 2, 5, 301}) {
+            ZeroEvenOdd z = new ZeroEvenOdd(n);
+            StringBuffer out = new StringBuffer();
+            together(() -> z.even(out::append), () -> z.odd(out::append), () -> z.zero(out::append));
+            StringBuilder want = new StringBuilder();
+            for (int i = 1; i <= n; i++) want.append(0).append(i);
+            assert out.toString().equals(want.toString()) : out;
+        }
+    }
+}
+```
+
+```python
+from threading import Semaphore, Thread
+
+class ZeroEvenOdd:
+    def __init__(self, n):
+        self.n = n
+        self.z, self.turn = Semaphore(1), [Semaphore(0), Semaphore(0)]   # turn[0] even, turn[1] odd
+    def zero(self, show):
+        for i in range(1, self.n + 1):
+            self.z.acquire(); show(0); self.turn[i % 2].release()
+    def _numbers(self, start, show):
+        for i in range(start, self.n + 1, 2):
+            self.turn[start % 2].acquire(); show(i); self.z.release()
+    def even(self, show): self._numbers(2, show)
+    def odd(self, show): self._numbers(1, show)
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(5)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+for n in (0, 1, 2, 5, 301):
+    z, out = ZeroEvenOdd(n), []
+    together(lambda: z.even(out.append), lambda: z.odd(out.append), lambda: z.zero(out.append))
+    assert out == [x for i in range(1, n + 1) for x in (0, i)]
+```
+
+**Test the ends.** With n = 0 nobody prints, and with n = 1 the even thread must return at once. The loops count the exact number of turns, so no thread waits for a turn that never comes.
+
+## Building H2O
+**Task.** Many hydrogen and oxygen threads arrive in any order. They must pass in complete molecules: two H and one O, and everybody of one molecule before anybody of the next.
+
+**First idea.** Two permits for H and one for O. This limits who is inside, but it is not enough: an H could pass, give its permit back and let a third H in before any O has come.
+
+**The missing part** is a barrier of three. Nobody prints until the molecule is complete. And each thread gives its permit back only **after** it has printed. The next group needs all three permits, so it cannot start before the last one of this group is ready.
+
+| Step | H permits | O permits | At the barrier | Printed |
+|---|---|---|---|---|
+| H1 arrives | 1 | 1 | H1 | |
+| H2 arrives | 0 | 1 | H1, H2 | |
+| H3 arrives | 0, H3 waits | 1 | H1, H2 | |
+| O1 arrives | 0 | 0 | complete, opens | H, O, H |
+| All three release | 2, then H3 takes one | 1 | H3 | |
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    static class H2O {
+        private final Semaphore h = new Semaphore(2), o = new Semaphore(1);
+        private final CyclicBarrier molecule = new CyclicBarrier(3);
+        void hydrogen(Runnable print) throws Exception { pass(h, print); }
+        void oxygen(Runnable print) throws Exception { pass(o, print); }
+        private void pass(Semaphore place, Runnable print) throws Exception {
+            place.acquire();
+            try {
+                molecule.await();                 // wait until 2 H and 1 O are here
+                print.run();
+            } finally {
+                place.release();                  // only after printing
+            }
+        }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(List<Step> steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofVirtual().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        H2O water = new H2O();
+        StringBuffer out = new StringBuffer();
+        List<Step> steps = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            if (i % 3 == 0) steps.add(() -> water.oxygen(() -> out.append('O')));
+            else steps.add(() -> water.hydrogen(() -> out.append('H')));
+        }
+        Collections.shuffle(steps);
+        together(steps);
+        assert out.length() == 300;
+        for (int i = 0; i < 300; i += 3) {
+            String m = out.substring(i, i + 3);
+            assert m.chars().filter(c -> c == 'H').count() == 2 : m;
+        }
+    }
+}
+```
+
+```python
+import random
+from threading import Barrier, Semaphore, Thread
+
+class H2O:
+    def __init__(self):
+        self.h, self.o = Semaphore(2), Semaphore(1)
+        self.molecule = Barrier(3)
+    def _pass(self, place, show):
+        with place:                      # given back only after printing
+            self.molecule.wait()
+            show()
+    def hydrogen(self, show): self._pass(self.h, show)
+    def oxygen(self, show): self._pass(self.o, show)
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(5)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+water, out = H2O(), []
+steps = [lambda: water.oxygen(lambda: out.append("O"))] * 60
+steps += [lambda: water.hydrogen(lambda: out.append("H"))] * 120
+random.shuffle(steps)
+together(*steps)
+assert len(out) == 180
+assert all(sorted(out[i:i + 3]) == ["H", "H", "O"] for i in range(0, 180, 3))
+```
+
+```cpp
+#include <algorithm>
+#include <barrier>
+#include <cassert>
+#include <mutex>
+#include <semaphore>
+#include <string>
+#include <thread>
+#include <vector>
+
+class H2O {
+    std::counting_semaphore<2> h_{2};
+    std::counting_semaphore<1> o_{1};
+    std::barrier<> molecule_{3};
+    template <class S, class F> void pass(S& place, F print) {
+        place.acquire();
+        molecule_.arrive_and_wait();
+        print();
+        place.release();                         // only after printing
+    }
+public:
+    template <class F> void hydrogen(F print) { pass(h_, print); }
+    template <class F> void oxygen(F print) { pass(o_, print); }
+};
+
+int main() {
+    H2O water;
+    std::mutex m;
+    std::string out;
+    auto put = [&](char c) { std::lock_guard g(m); out += c; };
+    {
+        std::vector<std::jthread> ts;
+        for (int i = 0; i < 90; ++i) {
+            if (i % 3 == 0) ts.emplace_back([&] { water.oxygen([&] { put('O'); }); });
+            else ts.emplace_back([&] { water.hydrogen([&] { put('H'); }); });
+        }
+    }
+    assert(out.size() == 90);
+    for (int i = 0; i < 90; i += 3) assert(std::count(out.begin() + i, out.begin() + i + 3, 'H') == 2);
+}
+```
+
+**Follow-up:** *What if the number of atoms does not fit?* The last ones wait for ever. A real system would give the barrier a timeout. In Java and Python the barrier then breaks for all who wait at it, and somebody must reset it.
+
+## Fizz Buzz Multithreaded
+**Task.** Four threads print the numbers 1 to n: one prints "fizz" for multiples of 3, one "buzz" for 5, one "fizzbuzz" for both, and one all other numbers. The order must be right.
+
+All four threads run the same loop. Only the question "is this number mine?" differs. The important line is the way out: when the last number is done, **everybody** must wake up and see it.
+
+```java
+import java.util.*;
+import java.util.function.*;
+
+public class Main {
+    static class FizzBuzz {
+        private final int n;
+        private int current = 1;                                  // guarded by this
+        FizzBuzz(int n) { this.n = n; }
+        synchronized void run(IntPredicate mine, IntConsumer print) throws InterruptedException {
+            while (true) {
+                while (current <= n && !mine.test(current)) wait();
+                if (current > n) return;                          // the way out for all four
+                print.accept(current++);
+                notifyAll();                                      // the next owner may be anybody
+            }
+        }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(Step... steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        FizzBuzz f = new FizzBuzz(300);
+        List<String> out = new ArrayList<>();                     // the lock in run protects it
+        together(() -> f.run(i -> i % 3 == 0 && i % 5 != 0, i -> out.add("fizz")),
+                 () -> f.run(i -> i % 5 == 0 && i % 3 != 0, i -> out.add("buzz")),
+                 () -> f.run(i -> i % 15 == 0, i -> out.add("fizzbuzz")),
+                 () -> f.run(i -> i % 3 != 0 && i % 5 != 0, i -> out.add("" + i)));
+        assert out.size() == 300;
+        for (int i = 1; i <= 300; i++) {
+            String want = i % 15 == 0 ? "fizzbuzz" : i % 3 == 0 ? "fizz" : i % 5 == 0 ? "buzz" : "" + i;
+            assert out.get(i - 1).equals(want);
+        }
+    }
+}
+```
+
+```python
+from threading import Condition, Thread
+
+class FizzBuzz:
+    def __init__(self, n):
+        self.n, self.current, self.cond = n, 1, Condition()
+    def run(self, mine, show):
+        with self.cond:
+            while True:
+                self.cond.wait_for(lambda: self.current > self.n or mine(self.current))
+                if self.current > self.n:
+                    return                       # the way out for all four
+                show(self.current)
+                self.current += 1
+                self.cond.notify_all()
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(5)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+f, out = FizzBuzz(300), []
+together(lambda: f.run(lambda i: i % 3 == 0 and i % 5, lambda i: out.append("fizz")),
+         lambda: f.run(lambda i: i % 5 == 0 and i % 3, lambda i: out.append("buzz")),
+         lambda: f.run(lambda i: i % 15 == 0, lambda i: out.append("fizzbuzz")),
+         lambda: f.run(lambda i: i % 3 and i % 5, lambda i: out.append(str(i))))
+assert out == ["fizz" * (i % 3 == 0) + "buzz" * (i % 5 == 0) or str(i) for i in range(1, 301)]
+```
+
+```cpp
+#include <cassert>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+class FizzBuzz {
+    int n_, current_ = 1;
+    std::mutex m_;
+    std::condition_variable changed_;
+public:
+    explicit FizzBuzz(int n) : n_(n) {}
+    template <class Mine, class Print> void run(Mine mine, Print print) {
+        std::unique_lock lock(m_);
+        for (;;) {
+            changed_.wait(lock, [&] { return current_ > n_ || mine(current_); });
+            if (current_ > n_) return;           // the way out for all four
+            print(current_++);
+            changed_.notify_all();
+        }
+    }
+};
+
+int main() {
+    FizzBuzz f(300);
+    std::vector<std::string> out;                // the mutex in run protects it
+    {
+        std::jthread a([&] { f.run([](int i) { return i % 3 == 0 && i % 5; }, [&](int) { out.push_back("fizz"); }); });
+        std::jthread b([&] { f.run([](int i) { return i % 5 == 0 && i % 3; }, [&](int) { out.push_back("buzz"); }); });
+        std::jthread c([&] { f.run([](int i) { return i % 15 == 0; }, [&](int) { out.push_back("fizzbuzz"); }); });
+        std::jthread d([&] { f.run([](int i) { return i % 3 && i % 5; }, [&](int i) { out.push_back(std::to_string(i)); }); });
+    }
+    assert(out.size() == 300 && out[2] == "fizz" && out[4] == "buzz" && out[14] == "fizzbuzz" && out[298] == "299");
+}
+```
+
+**Follow-up:** *What is slow here?* Each number wakes three threads for nothing. Four semaphores avoid that: the thread that prints works out who is next and wakes only that one. At the end it must wake all others.
+
+## Design Bounded Blocking Queue (Premium)
+**Task in our words.** Write a queue with a fixed capacity. `enqueue` waits while it is full, `dequeue` waits while it is empty, `size` tells how many are inside. Many threads use it. You may not use a ready-made blocking queue.
+
+The version with one lock and two conditions is in the lesson “Classic problems 1”. Know a second one: semaphores **count** for you. `free` holds the empty places, `filled` the items.
+
+```java
+import java.util.*;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
+
+public class Main {
+    static class BoundedBlockingQueue {
+        private final Deque<Integer> items = new ArrayDeque<>();   // guarded by items
+        private final Semaphore free, filled = new Semaphore(0);
+        BoundedBlockingQueue(int capacity) { free = new Semaphore(capacity); }
+        void enqueue(int x) throws InterruptedException {
+            free.acquire();                                        // wait first, WITHOUT the lock
+            synchronized (items) { items.addLast(x); }
+            filled.release();
+        }
+        int dequeue() throws InterruptedException {
+            filled.acquire();
+            int x;
+            synchronized (items) { x = items.removeFirst(); }
+            free.release();
+            return x;
+        }
+        int size() { synchronized (items) { return items.size(); } }
+    }
+
+    interface Step { void run() throws Exception; }
+    static void together(List<Step> steps) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (Step s : steps) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { s.run(); } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(8000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        BoundedBlockingQueue q = new BoundedBlockingQueue(3);
+        AtomicLong sum = new AtomicLong();
+        List<Step> steps = new ArrayList<>();
+        for (int t = 0; t < 4; t++) {
+            steps.add(() -> { for (int i = 1; i <= 2000; i++) { q.enqueue(i); assert q.size() <= 3; } });
+            steps.add(() -> { for (int i = 1; i <= 2000; i++) sum.addAndGet(q.dequeue()); });
+        }
+        together(steps);
+        assert sum.get() == 4L * 2000 * 2001 / 2 && q.size() == 0;
+    }
+}
+```
+
+```python
+from collections import deque
+from threading import Lock, Semaphore, Thread
+
+class BoundedBlockingQueue:
+    def __init__(self, capacity):
+        self.items, self.lock = deque(), Lock()
+        self.free, self.filled = Semaphore(capacity), Semaphore(0)
+    def enqueue(self, x):
+        self.free.acquire()              # wait first, WITHOUT the lock
+        with self.lock:
+            self.items.append(x)
+        self.filled.release()
+    def dequeue(self):
+        self.filled.acquire()
+        with self.lock:
+            x = self.items.popleft()
+        self.free.release()
+        return x
+    def size(self):
+        with self.lock:
+            return len(self.items)
+
+def together(*steps):
+    ts = [Thread(target=s, daemon=True) for s in steps]
+    for t in ts: t.start()
+    for t in ts: t.join(8)
+    assert not any(t.is_alive() for t in ts), "a thread hangs"
+
+q, got, sizes = BoundedBlockingQueue(3), [], []
+def produce():
+    for i in range(500):
+        q.enqueue(i); sizes.append(q.size())
+def consume():
+    for _ in range(500):
+        got.append(q.dequeue())
+together(produce, consume, produce, consume, produce, consume)
+assert sorted(got) == sorted(list(range(500)) * 3) and max(sizes) <= 3
+```
+
+**The trap:** take the semaphore **before** the lock. If you wait for a free place while you hold the lock, no consumer can get in, and everybody waits for ever.
+
+## Web Crawler Multithreaded (Premium)
+**Task in our words.** You get a start address and a function `getUrls(url)` that returns the links on a page. It is slow, like a real request. Visit every page that can be reached on the **same host**, each one once, with several requests at the same time. Return all addresses.
+
+The hard part is not the set of seen pages. It is the question **when are we finished?** An empty queue is not enough: a worker may be about to add ten new pages.
+
+A clean answer: one thread owns all the state, and the workers only fetch. The owner counts how many fetches are still open. It is finished when that number is 0. So the set and the counter need no lock.
+
+```seq
+Owner -> Workers: fetch /
+note: open = 1
+Workers --> Owner: links /a and /b
+Owner -> Workers: fetch /a, fetch /b
+note: open = 1 - 1 + 2 = 2
+Workers --> Owner: /a has links to / and /b, both seen
+Workers --> Owner: /b has no links
+note: open = 0, finished
+```
+
+```java
+import java.net.URI;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    interface HtmlParser { List<String> getUrls(String url); }
+
+    static Set<String> crawl(String start, HtmlParser parser, int workers) throws InterruptedException {
+        String host = URI.create(start).getHost();
+        Set<String> seen = new HashSet<>(Set.of(start));               // only this thread uses it
+        BlockingQueue<List<String>> results = new LinkedBlockingQueue<>();
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        try {
+            int open = 1;
+            pool.execute(() -> results.add(fetch(parser, start)));
+            while (open > 0) {
+                List<String> links = results.poll(5, TimeUnit.SECONDS);
+                if (links == null) throw new IllegalStateException("a page takes too long");
+                open--;
+                for (String url : links) {
+                    if (host.equals(URI.create(url).getHost()) && seen.add(url)) {
+                        open++;
+                        pool.execute(() -> results.add(fetch(parser, url)));
+                    }
+                }
+            }
+            return seen;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    static List<String> fetch(HtmlParser parser, String url) {
+        try { return parser.getUrls(url); }
+        catch (RuntimeException e) { return List.of(); }              // or "open" never gets to 0
+    }
+
+    public static void main(String[] args) throws Exception {
+        String a = "http://shop.test";
+        Map<String, List<String>> site = new HashMap<>();
+        List<String> items = new ArrayList<>();
+        for (int i = 0; i < 12; i++) { items.add(a + "/item" + i); site.put(a + "/item" + i, List.of(a, a + "/item0")); }
+        items.add("http://other.test/x");
+        items.add(a + "/broken");
+        site.put(a, items);
+
+        AtomicInteger calls = new AtomicInteger(), now = new AtomicInteger(), most = new AtomicInteger();
+        HtmlParser slow = url -> {
+            calls.incrementAndGet();
+            most.accumulateAndGet(now.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(40);
+                if (url.endsWith("/broken")) throw new IllegalStateException("500");
+                return site.get(url);
+            } catch (InterruptedException e) { throw new RuntimeException(e); }
+            finally { now.decrementAndGet(); }
+        };
+        Set<String> found = crawl(a, slow, 4);
+        assert found.size() == 14 && !found.contains("http://other.test/x") : found;
+        assert calls.get() == 14 : "a page was fetched twice";
+        assert most.get() > 1 && most.get() <= 4 : "not parallel: " + most;
+    }
+}
+```
+
+```python
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from urllib.parse import urlsplit
+
+def crawl(start, get_urls, workers=4):
+    host, seen = urlsplit(start).hostname, {start}      # only this thread uses "seen"
+    with ThreadPoolExecutor(workers) as pool:
+        opened = {pool.submit(get_urls, start)}
+        while opened:                                   # finished when nothing is open
+            done, opened = wait(opened, return_when=FIRST_COMPLETED)
+            for f in done:
+                if f.exception():
+                    continue                            # a broken page has no links
+                for url in f.result():
+                    if urlsplit(url).hostname == host and url not in seen:
+                        seen.add(url)
+                        opened.add(pool.submit(get_urls, url))
+    return seen
+
+home = "http://shop.test"
+site = {home: [f"{home}/item{i}" for i in range(12)] + ["http://other.test/x", home + "/broken"]}
+site |= {f"{home}/item{i}": [home, home + "/item0"] for i in range(12)}
+calls = []
+def slow(url):
+    calls.append(url)
+    time.sleep(0.02)
+    return site[url]                                    # KeyError for /broken
+
+found = crawl(home, slow)
+assert len(found) == 14 and "http://other.test/x" not in found
+assert len(calls) == len(set(calls)) == 14
+```
+
+**Follow-ups**
+- *Workers mark pages themselves?* Then the check and the insert must be one step: `if (seen.add(url))` on `ConcurrentHashMap.newKeySet()`. Not `contains` and then `add`.
+- *A billion pages?* Divide the hosts between machines by hash. Each machine owns the pages of its hosts, so there is still one owner per page.
+- *Do not overload the site.* A limit per host and a pause between requests. Say this before you are asked.
+
+## Traffic Light Controlled Intersection (Premium)
+**Task in our words.** Two roads cross. Each has a light, and only one is green. Road 1 is green at the start. Many threads call `carArrived(roadId, turnGreen, crossCar)`. A car may cross only when its road is green. Do not switch a light that is green already, and never let cars of both roads cross together.
+
+```java
+import java.util.*;
+
+public class Main {
+    static class TrafficLight {
+        private int green = 1;                                    // guarded by this
+        synchronized void carArrived(int road, Runnable turnGreen, Runnable crossCar) {
+            if (green != road) { turnGreen.run(); green = road; }
+            crossCar.run();                                       // still inside the lock
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        TrafficLight light = new TrafficLight();
+        List<String> log = new ArrayList<>();                     // the light's lock protects it
+        List<Thread> cars = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            int road = 1 + i % 2;
+            cars.add(Thread.ofVirtual().start(() ->
+                light.carArrived(road, () -> log.add("green " + road), () -> log.add("car " + road))));
+        }
+        for (Thread t : cars) { t.join(5000); assert !t.isAlive(); }
+        int green = 1, crossed = 0;
+        for (String e : log) {
+            int road = e.charAt(e.length() - 1) - '0';
+            if (e.startsWith("green")) { assert green != road : "switched for nothing"; green = road; }
+            else { assert green == road : "crossed at red"; crossed++; }
+        }
+        assert crossed == 200;
+    }
+}
+```
+
+```python
+from threading import Lock, Thread
+
+class TrafficLight:
+    def __init__(self):
+        self.lock, self.green = Lock(), 1
+    def car_arrived(self, road, turn_green, cross_car):
+        with self.lock:
+            if self.green != road:
+                turn_green()
+                self.green = road
+            cross_car()                      # still inside the lock
+
+light, log = TrafficLight(), []
+def car(road):
+    light.car_arrived(road, lambda: log.append(("green", road)), lambda: log.append(("car", road)))
+
+cars = [Thread(target=car, args=(1 + i % 2,), daemon=True) for i in range(200)]
+for c in cars: c.start()
+for c in cars: c.join(5)
+green, crossed = 1, 0
+for what, road in log:
+    if what == "green":
+        assert green != road; green = road
+    else:
+        assert green == road; crossed += 1
+assert crossed == 200
+```
+
+It is easy because it is simple on purpose. The interviewer waits for your own criticism: only one car crosses at a time, and the light may change after every car. **Better:** let cars of the green road cross together, as readers do in a read-write lock, and switch only after a minimum time or when the road is empty.
+
+## The Dining Philosophers
+The full solution in three languages is in the lesson “Classic problems 1”. Remember the two short answers: take the fork with the lower number first, or let only four people sit down.
+
+## Traps
+- **The last signal is missing.** The output is right, but the program does not end. Always test that all threads end.
+- **`notify` instead of `notifyAll`** when different threads wait for different things on one condition.
+- **Waiting with the lock held** for something that only another thread with the same lock can do.
+- **`sleep` as a tool for order.** It works on your laptop and fails under load.
+- **Testing once.** Run the test some hundred times, with the threads started in the worst order.
+
+## Problems
+```problems
+1114 | Print in Order | print-in-order | Easy core | Each step waits for a signal of the one before: a latch or a semaphore that starts at 0. No busy waiting.
+1115 | Print FooBar Alternately | print-foobar-alternately | Medium core | Two semaphores, one starts at 1 and one at 0. Each thread releases the other one's.
+1116 | Print Zero Even Odd | print-zero-even-odd | Medium core | Three semaphores. The zero thread decides whether the odd or the even one is next.
+1117 | Building H2O | building-h2o | Medium core | Two places for hydrogen, one for oxygen, and a barrier of three. Without the barrier, molecules can mix.
+1195 | Fizz Buzz Multithreaded | fizz-buzz-multithreaded | Medium | One lock and one shared number. All four threads need the same way out, or some wait for ever.
+1226 | The Dining Philosophers | the-dining-philosophers | Medium core | Take the forks in a fixed order, or let only four eat at the same time. Both make a circle impossible.
+1188 | Design Bounded Blocking Queue | design-bounded-blocking-queue | Medium core premium | A lock and two conditions, not full and not empty. Always wait in a loop.
+1242 | Web Crawler Multithreaded | web-crawler-multithreaded | Medium core premium | A thread-safe set of seen pages, a pool, and a clear rule for when the work is finished.
+1279 | Traffic Light Controlled Intersection | traffic-light-controlled-intersection | Easy premium | One lock and the road that is green now. Switch only if the car comes from the other road.
+```
+
+```real
+Where: Step-by-step start of services (wait until the database is ready), pipelines where one part feeds the next, crawlers, and jobs that split into parts of which nobody knows the number at the start.
+Problem: A crawler stopped as soon as its queue was empty. On fast days it lost pages: the last worker was still reading a page with new links when the others had already ended.
+Fix: Count open work, not waiting work. The number goes up before a page is given to a worker and down after its links are registered. The job ends at 0. The same rule is used for any work that creates more work, such as walking through folders.
+```
+
+@@lesson Multithreading round 2: build it from scratch
+"Write a thread pool without the library." Such tasks take 30 to 45 minutes, and they are common for experienced candidates. The interviewer wants to see three things: one clear lock for the state, no lost wake-up, and an answer to "how does it stop?".
+
+## A plan for all seven
+1. **Ask about the limits:** bounded or not? What happens when it is full? What does closing mean for work that has started?
+2. **Write the state first**, as a list of fields, and one comment: "guarded by lock".
+3. **One condition per reason to wait.** Always wait in a loop.
+4. **Never run foreign code while you hold the lock:** no task, no callback, no loading function.
+5. **Stop last, but plan it first.** Every waiting thread needs a way out.
+
+Library classes such as `ThreadPoolExecutor` are not allowed in these tasks. Locks, conditions and simple collections are.
+
+## 1. A thread pool
+**Task.** A fixed number of workers, a queue with a limit, `submit` returns a future. If the queue is full, reject. `shutdown` finishes the queued work, `shutdownNow` does not.
+
+```graph
+node RUNNING 0 0.5
+node SHUTDOWN 1 0
+node STOP 1 1
+node workers end 2 0.5
+RUNNING -> SHUTDOWN: shutdown()
+RUNNING -> STOP: shutdownNow()
+SHUTDOWN -> workers end: queue is empty
+STOP -> workers end: at once, interrupted
+```
+
+The heart is the function `next()`. It decides if a worker gets a task, waits or ends. All rules about the state stand in this one place.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static class SmallPool {
+        private enum State { RUNNING, SHUTDOWN, STOP }
+        private final Lock lock = new ReentrantLock();
+        private final Condition work = lock.newCondition();
+        private final Deque<Runnable> queue = new ArrayDeque<>();     // guarded by lock
+        private State state = State.RUNNING;                          // guarded by lock
+        private final int limit;
+        private final List<Thread> workers = new ArrayList<>();
+
+        SmallPool(int threads, int limit) {
+            this.limit = limit;
+            for (int i = 0; i < threads; i++) workers.add(new Thread(this::loop, "worker-" + i));
+            workers.forEach(Thread::start);
+        }
+
+        <T> Future<T> submit(Callable<T> c) {
+            FutureTask<T> task = new FutureTask<>(c);                 // keeps the result or the exception
+            lock.lock();
+            try {
+                if (state != State.RUNNING) throw new RejectedExecutionException("pool is closed");
+                if (queue.size() >= limit) throw new RejectedExecutionException("queue is full");
+                queue.addLast(task);
+                work.signal();                                        // one task, one worker
+            } finally { lock.unlock(); }
+            return task;
+        }
+
+        private Runnable next() throws InterruptedException {         // null means: end
+            lock.lock();
+            try {
+                while (true) {
+                    if (state == State.STOP) return null;
+                    if (!queue.isEmpty()) return queue.removeFirst();
+                    if (state == State.SHUTDOWN) return null;         // closed and empty
+                    work.await();
+                }
+            } finally { lock.unlock(); }
+        }
+
+        private void loop() {
+            while (true) {
+                try {
+                    Runnable r = next();
+                    if (r == null) return;
+                    r.run();                                          // WITHOUT the lock
+                } catch (InterruptedException e) {
+                    // next() checks the state again
+                } catch (Throwable t) {
+                    t.printStackTrace();                              // a bad task must not kill the worker
+                }
+            }
+        }
+
+        void shutdown() {
+            lock.lock();
+            try { if (state == State.RUNNING) state = State.SHUTDOWN; work.signalAll(); }
+            finally { lock.unlock(); }
+        }
+
+        List<Runnable> shutdownNow() {
+            lock.lock();
+            try {
+                state = State.STOP;
+                List<Runnable> rest = new ArrayList<>(queue);
+                queue.clear();
+                work.signalAll();
+                workers.forEach(Thread::interrupt);                   // wakes tasks that sleep or wait
+                return rest;                                          // the caller decides what happens to them
+            } finally { lock.unlock(); }
+        }
+
+        boolean awaitTermination(long millis) throws InterruptedException {
+            long end = System.nanoTime() + millis * 1_000_000;
+            for (Thread t : workers) {
+                long left = (end - System.nanoTime()) / 1_000_000;
+                if (left > 0) t.join(left);
+                if (t.isAlive()) return false;
+            }
+            return true;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. all results arrive, and an exception reaches the caller
+        SmallPool p = new SmallPool(4, 1000);
+        List<Future<Integer>> fs = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) { int n = i; fs.add(p.submit(() -> n * 2)); }
+        long sum = 0;
+        for (Future<Integer> f : fs) sum += f.get(5, TimeUnit.SECONDS);
+        assert sum == 999_000;
+        try { p.submit(() -> { throw new IllegalStateException("bad"); }).get(5, TimeUnit.SECONDS); assert false; }
+        catch (ExecutionException e) { assert e.getCause().getMessage().equals("bad"); }
+
+        // 2. shutdown: the queued work is done, new work is refused
+        AtomicInteger done = new AtomicInteger();
+        for (int i = 0; i < 50; i++) p.submit(done::incrementAndGet);
+        p.shutdown();
+        assert p.awaitTermination(5000) && done.get() == 50;
+        try { p.submit(() -> 1); assert false; } catch (RejectedExecutionException e) { }
+
+        // 3. full queue, then shutdownNow: the running task is interrupted, the queued one comes back
+        SmallPool q = new SmallPool(1, 1);
+        CountDownLatch started = new CountDownLatch(1), hit = new CountDownLatch(1);
+        q.submit(() -> { started.countDown(); try { Thread.sleep(60_000); } catch (InterruptedException e) { hit.countDown(); } return 0; });
+        assert started.await(5, TimeUnit.SECONDS);
+        q.submit(() -> 1);
+        try { q.submit(() -> 2); assert false; } catch (RejectedExecutionException e) { }
+        assert q.shutdownNow().size() == 1 && hit.await(5, TimeUnit.SECONDS) && q.awaitTermination(5000);
+    }
+}
+```
+
+```python
+import threading, time
+from collections import deque
+from concurrent.futures import Future
+
+class PoolClosed(Exception): pass
+class QueueFull(Exception): pass
+
+class SmallPool:
+    def __init__(self, threads, limit):
+        self._work = threading.Condition()       # one lock for all fields below
+        self._queue, self._limit = deque(), limit
+        self._closed = False
+        self._workers = [threading.Thread(target=self._loop, daemon=True) for _ in range(threads)]
+        for w in self._workers: w.start()
+
+    def submit(self, fn, *args):
+        f = Future()
+        with self._work:
+            if self._closed: raise PoolClosed
+            if len(self._queue) >= self._limit: raise QueueFull
+            self._queue.append((f, fn, args))
+            self._work.notify()
+        return f
+
+    def _next(self):                             # None means: end
+        with self._work:
+            self._work.wait_for(lambda: self._queue or self._closed)
+            return self._queue.popleft() if self._queue else None
+
+    def _loop(self):
+        while (item := self._next()) is not None:
+            f, fn, args = item
+            if not f.set_running_or_notify_cancel():
+                continue                         # cancelled while it was waiting
+            try: f.set_result(fn(*args))         # WITHOUT the lock
+            except BaseException as e: f.set_exception(e)
+
+    def shutdown(self, now=False):
+        with self._work:
+            self._closed = True
+            if now:
+                for f, *_ in self._queue: f.cancel()
+                self._queue.clear()
+            self._work.notify_all()
+    def join(self, timeout):
+        end = time.monotonic() + timeout
+        for w in self._workers: w.join(max(0, end - time.monotonic()))
+        return not any(w.is_alive() for w in self._workers)
+
+p = SmallPool(4, 500)
+fs = [p.submit(lambda n: n * 2, i) for i in range(500)]
+assert sum(f.result(timeout=5) for f in fs) == 249_500
+assert isinstance(p.submit(lambda: 1 / 0).exception(timeout=5), ZeroDivisionError)
+late = [p.submit(time.sleep, 0.001) for _ in range(20)]
+p.shutdown()
+assert p.join(5) and all(f.done() for f in late)
+try: p.submit(print); assert False
+except PoolClosed: pass
+
+q, gate, started = SmallPool(1, 1), threading.Event(), threading.Event()
+def slow(): started.set(); gate.wait(5)
+q.submit(slow); assert started.wait(5)
+waiting = q.submit(print)
+try: q.submit(print); assert False
+except QueueFull: pass
+q.shutdown(now=True); gate.set()                 # Python cannot interrupt a running thread
+assert waiting.cancelled() and q.join(5)
+```
+
+**Follow-ups**
+- *Why `signal` and not `signalAll` in `submit`?* One new task can be done by one worker, and all waiters on `work` are the same kind.
+- *What if a caller waits for a queued future after `shutdownNow`?* In the Java version it would wait for ever. The caller gets the list and must cancel these futures. The Python version cancels them itself.
+- *An interrupt may reach the next task.* Here that cannot do harm, because `shutdownNow` sets STOP first and no worker takes another task.
+- *Grow and shrink?* Start a worker in `submit` if all are busy, and wait in `next` with a timeout. An extra worker that gets nothing ends.
+- *A task submits a task and waits for it?* All workers can wait for each other. See “Pool deadlock” in the lesson about thread pools.
+
+## 2. A read-write lock that is fair
+The version in “Classic problems 1” prefers writers, so readers can starve. **Task now:** nobody starves. Readers still work together.
+
+**Idea: numbers, as in a shop.** Everybody takes a ticket and is let in **in this order**. A reader that is let in calls the next number at once, so the readers behind it come in too. A writer waits until all readers have left, and calls the next number only when it is finished.
+
+| Arrival order | Inside | Waiting |
+|---|---|---|
+| R1, R2 | R1, R2 | |
+| W3 | R1, R2 | W3 |
+| R4 | R1, R2 | W3, R4: it does **not** pass the writer |
+| R1 and R2 leave | W3 | R4 |
+| W3 leaves | R4 | |
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    static class FairRwLock {
+        private long nextTicket = 0, serving = 0;      // all fields guarded by this
+        private int readers = 0;
+
+        synchronized void lockRead() {
+            long me = nextTicket++;
+            waitFor(me, false);
+            readers++;
+            serving++;                                 // the next one may try at once
+            notifyAll();
+        }
+        synchronized void unlockRead() {
+            if (--readers == 0) notifyAll();
+        }
+        synchronized void lockWrite() {
+            waitFor(nextTicket++, true);               // "serving" stays on us: nobody else gets in
+        }
+        synchronized void unlockWrite() {
+            serving++;
+            notifyAll();
+        }
+        synchronized long arrived() { return nextTicket; }
+
+        private void waitFor(long ticket, boolean alone) {
+            boolean interrupted = false;
+            while (serving != ticket || (alone && readers > 0)) {
+                try { wait(); } catch (InterruptedException e) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    static Thread start(Runnable r) { return Thread.ofPlatform().daemon().start(r); }
+    static void join(List<Thread> ts) throws InterruptedException {
+        for (Thread t : ts) { t.join(8000); assert !t.isAlive() : "a thread hangs"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. order: a reader that comes after a writer does not pass it
+        FairRwLock l = new FairRwLock();
+        List<String> log = Collections.synchronizedList(new ArrayList<>());
+        l.lockRead();
+        Thread w = start(() -> { l.lockWrite(); log.add("W"); l.unlockWrite(); });
+        while (l.arrived() < 2) Thread.sleep(1);
+        Thread r = start(() -> { l.lockRead(); log.add("R"); l.unlockRead(); });
+        while (l.arrived() < 3) Thread.sleep(1);
+        l.unlockRead();
+        join(List.of(w, r));
+        assert log.equals(List.of("W", "R")) : log;
+
+        // 2. readers are inside together
+        CyclicBarrier together = new CyclicBarrier(3);
+        List<Thread> ts = new ArrayList<>();
+        AtomicInteger met = new AtomicInteger();
+        for (int i = 0; i < 3; i++) ts.add(start(() -> {
+            l.lockRead();
+            try { together.await(5, TimeUnit.SECONDS); met.incrementAndGet(); } catch (Exception e) { } finally { l.unlockRead(); }
+        }));
+        join(ts);
+        assert met.get() == 3 : "readers were not together";
+
+        // 3. stress: a writer is always alone
+        int[] pair = new int[2];
+        AtomicInteger bad = new AtomicInteger();
+        ts.clear();
+        for (int i = 0; i < 6; i++) { boolean writer = i < 2; ts.add(start(() -> {
+            for (int k = 0; k < 2000; k++) {
+                if (writer) { l.lockWrite(); pair[0]++; pair[1]++; l.unlockWrite(); }
+                else { l.lockRead(); if (pair[0] != pair[1]) bad.incrementAndGet(); l.unlockRead(); }
+            }
+        })); }
+        join(ts);
+        assert bad.get() == 0 && pair[0] == 4000 && pair[1] == 4000;
+    }
+}
+```
+
+```cpp
+#include <atomic>
+#include <cassert>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+class FairRwLock {
+    std::mutex m_;
+    std::condition_variable changed_;
+    unsigned long next_ = 0, serving_ = 0;      // guarded by m_
+    int readers_ = 0;
+public:
+    void lock_shared() {
+        std::unique_lock l(m_);
+        auto me = next_++;
+        changed_.wait(l, [&] { return serving_ == me; });
+        ++readers_;
+        ++serving_;                              // the next one may try at once
+        changed_.notify_all();
+    }
+    void unlock_shared() {
+        std::lock_guard l(m_);
+        if (--readers_ == 0) changed_.notify_all();
+    }
+    void lock() {
+        std::unique_lock l(m_);
+        auto me = next_++;
+        changed_.wait(l, [&] { return serving_ == me && readers_ == 0; });
+    }
+    void unlock() {
+        std::lock_guard l(m_);
+        ++serving_;
+        changed_.notify_all();
+    }
+};
+
+#include <shared_mutex>                          // for std::shared_lock, which works with our class
+int main() {
+    FairRwLock rw;
+    int a = 0, b = 0;
+    std::atomic<int> bad{0};
+    {
+        std::vector<std::jthread> ts;
+        for (int i = 0; i < 6; ++i) ts.emplace_back([&, writer = i < 2] {
+            for (int k = 0; k < 2000; ++k) {
+                if (writer) { std::lock_guard g(rw); ++a; ++b; }
+                else { std::shared_lock g(rw); if (a != b) ++bad; }
+            }
+        });
+    }
+    assert(bad == 0 && a == 4000 && b == 4000);
+}
+```
+
+**Follow-ups**
+- *What does fairness cost?* Under a mix of readers and writers, fewer readers are inside together. And `notifyAll` wakes everybody for each ticket. A queue with one condition per waiter wakes only the right one.
+- *Can a reader take the lock twice?* Not here. If a writer waits in between, the second ticket is behind the writer, and the writer waits for the first read: deadlock.
+- *Add a timeout.* Hard with plain tickets: if a waiter goes away, its number must be skipped. Keep a set of cancelled tickets, or use a queue of waiters.
+
+## 3. A scheduler for delayed tasks
+**Task.** `schedule(delay, fn)` runs `fn` after the delay. One thread, no sleeping in small steps, tasks can be cancelled.
+
+A heap keeps the earliest task on top. The thread waits **exactly until that time**. The key case: a new task is **earlier** than the one we wait for. Then `schedule` must wake the thread, so that it waits for a shorter time.
+
+```python
+import heapq, itertools, threading, time
+
+class Scheduler:
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._heap, self._ids = [], itertools.count()      # guarded by _cond
+        self._closed = False
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def schedule(self, delay, fn):
+        task = [time.monotonic() + delay, next(self._ids), fn]   # the id decides if times are equal
+        with self._cond:
+            if self._closed: raise RuntimeError("closed")
+            heapq.heappush(self._heap, task)
+            if self._heap[0] is task:
+                self._cond.notify()                        # it is the earliest now: wait shorter
+        return task
+
+    def cancel(self, task):
+        with self._cond:
+            was_waiting, task[2] = task[2] is not None, None     # stays in the heap, is skipped later
+            return was_waiting
+
+    def _next(self):
+        with self._cond:
+            while True:
+                if self._closed: return None
+                if not self._heap:
+                    self._cond.wait()
+                    continue
+                left = self._heap[0][0] - time.monotonic()
+                if left > 0:
+                    self._cond.wait(left)                  # until the time, or until woken
+                    continue
+                task = heapq.heappop(self._heap)
+                fn, task[2] = task[2], None
+                if fn is not None: return fn
+
+    def _loop(self):
+        while (fn := self._next()) is not None:
+            try: fn()                                      # without the lock. Better: give it to a pool
+            except Exception as e: print("task failed:", e)
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+        self._thread.join(5)
+        return not self._thread.is_alive()
+
+s, out, finished = Scheduler(), [], threading.Event()
+s.schedule(0.30, lambda: (out.append("late"), finished.set()))
+s.schedule(0.05, lambda: out.append("early"))              # added later, runs first
+s.schedule(0.10, lambda: 1 / 0)                            # must not kill the thread
+never = s.schedule(0.15, lambda: out.append("never"))
+assert s.cancel(never) and not s.cancel(never)
+assert finished.wait(5) and out == ["early", "late"]
+s.schedule(60, print)
+assert s.close()                                           # does not wait 60 seconds
+```
+
+**Follow-ups**
+- *A slow task delays the others.* Yes. This thread should only watch the time and give each task to a pool.
+- *Repeat every 10 seconds?* Push the task again after it ran. Ask: 10 seconds from start to start, or from end to start?
+- *Why `monotonic`?* The normal clock can jump when it is corrected. Then tasks run too early or very late.
+- *Millions of timers, most of them cancelled (request timeouts)?* A **timing wheel**: a ring of slots, one per tick. Add and cancel are O(1).
+- *In Java:* `DelayQueue` does this waiting. The lesson “Coding round, a job scheduler in modern Java” builds a larger version with retries.
+
+## 4. A hash map with striped locks
+**Task.** A map for many threads, faster than one big lock.
+
+Divide the buckets among 16 locks. Two threads disturb each other only if their keys belong to the same stripe. The difficult part is the resize: it changes everything, so it takes **all locks, always in the same order**.
+
+The number of buckets is always a power of two and at least the number of stripes. So the lowest bits of the hash choose the stripe, and a key keeps its stripe after each resize.
+
+```java
+import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BinaryOperator;
+
+public class Main {
+    static class StripedMap<K, V> {
+        private static final int STRIPES = 16;
+        private static class Node<K, V> {
+            final K key; V value; Node<K, V> next;
+            Node(K k, V v, Node<K, V> n) { key = k; value = v; next = n; }
+        }
+        private final ReentrantLock[] locks = new ReentrantLock[STRIPES];
+        private final int[] sizes = new int[STRIPES];     // sizes[i] is guarded by locks[i]
+        private Node<K, V>[] table = make(STRIPES);       // read with any lock, replaced with all locks
+
+        StripedMap() { for (int i = 0; i < STRIPES; i++) locks[i] = new ReentrantLock(); }
+        @SuppressWarnings("unchecked")
+        private static <K, V> Node<K, V>[] make(int n) { return (Node<K, V>[]) new Node[n]; }
+        private static int hash(Object k) { int h = k.hashCode(); return h ^ (h >>> 16); }
+
+        V get(K key) {
+            int h = hash(key);
+            ReentrantLock l = locks[h & (STRIPES - 1)];
+            l.lock();
+            try {
+                for (Node<K, V> n = table[h & (table.length - 1)]; n != null; n = n.next)
+                    if (n.key.equals(key)) return n.value;
+                return null;
+            } finally { l.unlock(); }
+        }
+
+        V merge(K key, V value, BinaryOperator<V> f) {    // put is merge(k, v, (old, neu) -> neu)
+            int h = hash(key), s = h & (STRIPES - 1), seen;
+            V result = value;
+            locks[s].lock();
+            try {
+                seen = table.length;
+                int b = h & (seen - 1);
+                Node<K, V> n = table[b];
+                while (n != null && !n.key.equals(key)) n = n.next;
+                if (n != null) return n.value = f.apply(n.value, value);
+                table[b] = new Node<>(key, value, table[b]);
+                if (++sizes[s] <= seen / STRIPES * 3 / 4 + 1) return result;
+            } finally { locks[s].unlock(); }
+            resize(seen);                                 // our lock is free again: no deadlock
+            return result;
+        }
+
+        V remove(K key) {
+            int h = hash(key), s = h & (STRIPES - 1);
+            locks[s].lock();
+            try {
+                int b = h & (table.length - 1);
+                for (Node<K, V> n = table[b], prev = null; n != null; prev = n, n = n.next) {
+                    if (!n.key.equals(key)) continue;
+                    if (prev == null) table[b] = n.next; else prev.next = n.next;
+                    sizes[s]--;
+                    return n.value;
+                }
+                return null;
+            } finally { locks[s].unlock(); }
+        }
+
+        int size() {                                      // exact, so it needs all locks
+            for (ReentrantLock l : locks) l.lock();
+            try { return Arrays.stream(sizes).sum(); }
+            finally { for (ReentrantLock l : locks) l.unlock(); }
+        }
+
+        private void resize(int seen) {
+            for (ReentrantLock l : locks) l.lock();       // always from 0 to 15
+            try {
+                if (table.length != seen) return;         // somebody else was faster
+                Node<K, V>[] bigger = make(seen * 2);
+                for (Node<K, V> n : table)
+                    while (n != null) {
+                        Node<K, V> next = n.next;
+                        int b = hash(n.key) & (bigger.length - 1);
+                        n.next = bigger[b]; bigger[b] = n; n = next;
+                    }
+                table = bigger;
+            } finally { for (ReentrantLock l : locks) l.unlock(); }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        StripedMap<String, Integer> m = new StripedMap<>();
+        List<Thread> ts = new ArrayList<>();
+        for (int t = 0; t < 8; t++) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            for (int i = 0; i < 20_000; i++) m.merge("k" + i % 5000, 1, Integer::sum);
+        }));
+        for (Thread t : ts) { t.join(10_000); assert !t.isAlive() : "a thread hangs"; }
+        assert m.size() == 5000 : m.size();
+        for (int i = 0; i < 5000; i++) assert m.get("k" + i) == 32;      // 8 threads, 4 rounds each
+        assert m.remove("k7") == 32 && m.get("k7") == null && m.remove("k7") == null && m.size() == 4999;
+    }
+}
+```
+
+**Follow-ups**
+- *Why is `merge` in the interface?* Without it, a caller would write `get` and then `put`, which are two steps. That is bug 1 of the next lesson.
+- *Why release the own lock before `resize`?* We hold stripe 9 and want 0 to 15. Another thread that resizes holds 0 to 8 and wants 9. Both wait: deadlock.
+- *How does `ConcurrentHashMap` do better?* `get` takes no lock, a write locks only one bucket, and a resize moves the buckets piece by piece, with several threads helping.
+
+## 5. A blocking queue with timeout and close
+The simple version waits for ever. Real ones need two more things: "wait at most 100 ms" and "we are closing".
+
+**Rules for close:** no new items, but items inside are still delivered. After that, `poll` says at once that nothing will come.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static class ClosableQueue<T> {
+        private final Lock lock = new ReentrantLock();
+        private final Condition notFull = lock.newCondition(), notEmpty = lock.newCondition();
+        private final Deque<T> items = new ArrayDeque<>();           // guarded by lock
+        private final int limit;
+        private boolean closed;                                      // guarded by lock
+        ClosableQueue(int limit) { this.limit = limit; }
+
+        /** false: still full after the timeout. */
+        boolean offer(T x, long time, TimeUnit unit) throws InterruptedException {
+            long left = unit.toNanos(time);
+            lock.lockInterruptibly();
+            try {
+                while (items.size() == limit && !closed) {
+                    if (left <= 0) return false;
+                    left = notFull.awaitNanos(left);                 // gives back the time that is left
+                }
+                if (closed) throw new IllegalStateException("closed");
+                items.addLast(x);
+                notEmpty.signal();
+                return true;
+            } finally { lock.unlock(); }
+        }
+
+        /** Empty: nothing came in time, or closed and empty. */
+        Optional<T> poll(long time, TimeUnit unit) throws InterruptedException {
+            long left = unit.toNanos(time);
+            lock.lockInterruptibly();
+            try {
+                while (items.isEmpty()) {
+                    if (closed || left <= 0) return Optional.empty();
+                    left = notEmpty.awaitNanos(left);
+                }
+                T x = items.removeFirst();
+                notFull.signal();
+                return Optional.of(x);
+            } finally { lock.unlock(); }
+        }
+
+        void close() {
+            lock.lock();
+            try { closed = true; notFull.signalAll(); notEmpty.signalAll(); }   // everybody must look again
+            finally { lock.unlock(); }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        ClosableQueue<Integer> q = new ClosableQueue<>(2);
+        assert q.poll(10, TimeUnit.MILLISECONDS).isEmpty();
+        assert q.offer(1, 0, TimeUnit.SECONDS) && q.offer(2, 0, TimeUnit.SECONDS);
+        assert !q.offer(3, 20, TimeUnit.MILLISECONDS) : "it was full";
+
+        AtomicInteger got = new AtomicInteger();
+        List<Thread> readers = new ArrayList<>();
+        for (int i = 0; i < 3; i++) readers.add(Thread.ofPlatform().daemon().start(() -> {
+            try { while (q.poll(60, TimeUnit.SECONDS).isPresent()) got.incrementAndGet(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }));
+        for (int i = 0; i < 1000; i++) assert q.offer(i, 5, TimeUnit.SECONDS);
+        q.close();
+        for (Thread t : readers) { t.join(5000); assert !t.isAlive() : "a reader did not notice the close"; }
+        assert got.get() == 1002;                                    // nothing was lost at the close
+        try { q.offer(9, 1, TimeUnit.SECONDS); assert false; } catch (IllegalStateException e) { }
+    }
+}
+```
+
+```python
+import threading, time
+from collections import deque
+
+class Closed(Exception): pass
+
+class ClosableQueue:
+    def __init__(self, limit):
+        lock = threading.Lock()
+        self._not_full, self._not_empty = threading.Condition(lock), threading.Condition(lock)
+        self._items, self._limit, self._closed = deque(), limit, False
+
+    def put(self, x, timeout):
+        with self._not_full:
+            if not self._not_full.wait_for(lambda: len(self._items) < self._limit or self._closed, timeout):
+                raise TimeoutError
+            if self._closed: raise Closed
+            self._items.append(x)
+            self._not_empty.notify()
+
+    def get(self, timeout):
+        with self._not_empty:
+            if not self._not_empty.wait_for(lambda: self._items or self._closed, timeout):
+                raise TimeoutError
+            if not self._items: raise Closed      # closed AND empty
+            self._not_full.notify()
+            return self._items.popleft()
+
+    def close(self):
+        with self._not_full:                      # both conditions share this lock
+            self._closed = True
+            self._not_full.notify_all()
+            self._not_empty.notify_all()
+
+q, got = ClosableQueue(2), []
+try: q.get(0.01); assert False
+except TimeoutError: pass
+def reader():
+    try:
+        while True: got.append(q.get(60))
+    except Closed: pass
+ts = [threading.Thread(target=reader, daemon=True) for _ in range(3)]
+for t in ts: t.start()
+for i in range(1000): q.put(i, 5)
+q.close()
+for t in ts: t.join(5)
+assert not any(t.is_alive() for t in ts) and sorted(got) == list(range(1000))
+```
+
+**The usual mistake:** `await(timeout)` in a loop with the **full** time again after each wake-up. Under load, a "100 ms" wait can then take seconds. Compute the end once, or use the time left that `awaitNanos` returns.
+
+## 6. Money transfer without a deadlock
+**Task.** `transfer(from, to, amount)` between accounts, many at the same time. No money may appear or disappear.
+
+One lock for the whole bank is right but slow. One lock per account is fast, but A to B and B to A at the same time can wait for each other for ever. **Fix:** always lock the account with the smaller id first. A circle would need somebody who goes from large to small, and nobody does.
+
+```java
+import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantLock;
+
+public class Main {
+    static class Account {
+        final int id; long cents; final ReentrantLock lock = new ReentrantLock();
+        Account(int id, long cents) { this.id = id; this.cents = cents; }
+    }
+
+    static boolean transfer(Account from, Account to, long cents) {
+        if (cents <= 0) throw new IllegalArgumentException("amount must be positive");
+        if (from == to) return true;
+        Account first = from.id < to.id ? from : to, second = first == from ? to : from;
+        first.lock.lock();
+        try {
+            second.lock.lock();
+            try {
+                if (from.cents < cents) return false;        // check and change under the same locks
+                from.cents -= cents;
+                to.cents += cents;
+                return true;
+            } finally { second.lock.unlock(); }
+        } finally { first.lock.unlock(); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        List<Account> bank = new ArrayList<>();
+        for (int i = 0; i < 4; i++) bank.add(new Account(i, 10_000));
+        List<Thread> ts = new ArrayList<>();
+        for (int t = 0; t < 8; t++) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            ThreadLocalRandom r = ThreadLocalRandom.current();
+            for (int i = 0; i < 50_000; i++) transfer(bank.get(r.nextInt(4)), bank.get(r.nextInt(4)), 1 + r.nextInt(500));
+        }));
+        for (Thread t : ts) { t.join(10_000); assert !t.isAlive() : "deadlock"; }
+        assert bank.stream().mapToLong(a -> a.cents).sum() == 40_000;
+        assert bank.stream().allMatch(a -> a.cents >= 0);
+    }
+}
+```
+
+```python
+import random, threading
+
+class Account:
+    def __init__(self, id, cents):
+        self.id, self.cents, self.lock = id, cents, threading.Lock()
+
+def transfer(a, b, cents):
+    if cents <= 0: raise ValueError("amount must be positive")
+    if a is b: return True                         # or the thread waits for itself
+    first, second = sorted((a, b), key=lambda x: x.id)
+    with first.lock, second.lock:
+        if a.cents < cents: return False
+        a.cents -= cents
+        b.cents += cents
+        return True
+
+bank = [Account(i, 10_000) for i in range(4)]
+def work():
+    for _ in range(5_000):
+        transfer(random.choice(bank), random.choice(bank), random.randint(1, 500))
+ts = [threading.Thread(target=work, daemon=True) for _ in range(8)]
+for t in ts: t.start()
+for t in ts: t.join(10)
+assert not any(t.is_alive() for t in ts), "deadlock"
+assert sum(a.cents for a in bank) == 40_000 and min(a.cents for a in bank) >= 0
+```
+
+**Follow-ups**
+- *The sum of all accounts, while transfers run?* Lock all accounts in the order of their ids, or work on a snapshot. Adding them one by one can count money twice.
+- *No order is possible?* `tryLock` with a timeout. If the second lock fails, give back the first, wait a random short time and try again. Without the random part it can become a livelock.
+- *Accounts in a database, several servers?* The same rule with rows: `SELECT … FOR UPDATE` in the order of the ids, in one transaction. The locks in memory do not help there.
+
+## 7. Single-flight: many callers, one computation
+**Task.** 500 requests want the same missing cache entry at the same moment. Only **one** may load it, and all others wait for this result. It prevents a cache stampede.
+
+The first caller puts a future into a map and loads. Everybody else finds the future and waits for it. When the load is finished, the entry is removed. This is not a cache: a later call loads again.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    static class SingleFlight<K, V> {
+        private final ConcurrentMap<K, FutureTask<V>> running = new ConcurrentHashMap<>();
+        V load(K key, Callable<V> loader) throws Exception {
+            FutureTask<V> mine = new FutureTask<>(loader);
+            FutureTask<V> other = running.putIfAbsent(key, mine);       // one atomic step decides
+            if (other == null) {
+                try { mine.run(); }                                     // we are first: load here
+                finally { running.remove(key, mine); }
+            }
+            try { return (other == null ? mine : other).get(5, TimeUnit.SECONDS); }
+            catch (ExecutionException e) {
+                if (e.getCause() instanceof Exception x) throw x;       // all waiters get the same error
+                throw e;
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        SingleFlight<String, Integer> flight = new SingleFlight<>();
+        AtomicInteger loads = new AtomicInteger(), right = new AtomicInteger();
+        CyclicBarrier go = new CyclicBarrier(20);
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < 20; i++) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try {
+                go.await(5, TimeUnit.SECONDS);
+                if (flight.load("user:7", () -> { loads.incrementAndGet(); Thread.sleep(500); return 42; }) == 42) right.incrementAndGet();
+            } catch (Exception e) { throw new RuntimeException(e); }
+        }));
+        for (Thread t : ts) { t.join(8000); assert !t.isAlive(); }
+        assert loads.get() == 1 && right.get() == 20 : loads + " " + right;
+
+        try { flight.load("bad", () -> { throw new IllegalStateException("db down"); }); assert false; }
+        catch (IllegalStateException e) { }
+        assert flight.load("bad", () -> 5) == 5 : "an error must not stay";
+        assert flight.running.isEmpty();
+    }
+}
+```
+
+```python
+import threading, time
+from concurrent.futures import Future
+
+class SingleFlight:
+    def __init__(self):
+        self._lock, self._running = threading.Lock(), {}
+
+    def load(self, key, loader):
+        with self._lock:                         # look and insert in one step
+            f = self._running.get(key)
+            first = f is None
+            if first:
+                f = self._running[key] = Future()
+        if not first:
+            return f.result(timeout=5)           # gives the value or raises the same error
+        try:
+            f.set_result(loader())               # without the lock
+        except Exception as e:
+            f.set_exception(e)
+        finally:
+            with self._lock:
+                del self._running[key]
+        return f.result()
+
+flight, loads, got = SingleFlight(), [], []
+go = threading.Barrier(20)
+def slow():
+    loads.append(1); time.sleep(0.5); return 42
+def call():
+    go.wait(5); got.append(flight.load("user:7", slow))
+ts = [threading.Thread(target=call, daemon=True) for _ in range(20)]
+for t in ts: t.start()
+for t in ts: t.join(8)
+assert got == [42] * 20 and len(loads) == 1
+try: flight.load("bad", lambda: 1 / 0); assert False
+except ZeroDivisionError: pass
+assert flight.load("bad", lambda: 5) == 5        # an error does not stay
+```
+
+**Follow-ups**
+- *The load hangs.* Then all wait. Give the load itself a timeout, and let waiters give up on their own.
+- *50 servers?* Each one loads once, so 50 loads instead of 25,000. Often that is enough. If not, take a short lock in Redis.
+- *Why not `computeIfAbsent` with the slow load inside?* It blocks other keys in the same bucket, and the result stays in the map.
+
+## Traps in all seven
+- **The task runs under the lock.** Then the pool works like one thread.
+- **An exception ends the worker.** After some days, the pool is empty and nobody knows why.
+- **Close without `notifyAll`.** The threads that sleep never look again.
+- **Too many features.** Get the simple version right first, test it, then add timeouts.
+
+## Problems
+These are not on LeetCode. Write each one in an empty file, with a test that starts at least eight threads. The solutions are above.
+
+```problems
+t-threadpool | Thread pool with bounded queue and shutdown | - | Hard core | One function decides if a worker takes a task, waits or ends. Run the task without the lock and catch everything it throws. | Let the pool grow under load and shrink when it is idle.
+t-rwlock | Read-write lock without starvation | - | Hard | Tickets in the order of arrival. A reader calls the next number at once, a writer only when it leaves. | Add a timeout for waiting writers.
+t-scheduler | Scheduler for delayed tasks | - | Hard core | A heap by time. Wait exactly until the first task, and wake up when an earlier one arrives. | Support repeated tasks and millions of timers.
+t-stripedmap | Hash map with striped locks | - | Hard | 16 locks, chosen by the lowest bits of the hash. A resize takes all of them in a fixed order. | Make get work without any lock.
+t-closequeue | Blocking queue with timeout and close | - | Medium core | Two conditions, a closed flag and the time that is left. Close wakes everybody. | Let consumers take up to 100 items at once.
+t-transfer | Money transfer without deadlock | - | Medium core | Lock the account with the smaller id first. Check the balance under both locks. | Compute the sum of all accounts while transfers run.
+t-singleflight | Single-flight: many callers, one load | - | Medium core | Put a future into a map in one atomic step. The first caller loads, all others wait for the future. | What happens when the load fails or hangs?
+```
+
+```real
+Where: Inside every server: worker pools, request timeouts, connection pools, cache loading, job schedulers. At work you use the library, but the bugs you meet are the ones from this lesson.
+Problem: A service with its own small worker pool became slower each day and stopped after about a week. A restart helped each time. Some tasks threw an error that was no `Exception`, and each one ended its worker.
+Fix: Catch everything around the task, write it to the log and count it. Show the number of living workers as a metric. Better still: replace the own pool by the one of the library.
+Problem: At midnight, a popular cache entry ended, and 800 requests ran the same heavy query. The database was slow for minutes.
+Fix: Single-flight per server, so each entry is loaded once. In addition, load popular entries a little before they end.
+```
+
+@@lesson Multithreading round 3: find the bug
+The interviewer shows ten lines and asks: "What can go wrong here?" Each example below compiles, and most of them pass a simple test. Read the broken version first and find the bug before you read on.
+
+## How to read such code aloud
+1. Which data do several threads share? Name each variable.
+2. Which lock protects each one? Is it **the same** lock everywhere?
+3. Is there a check followed by an action? What if another thread runs in between?
+4. What happens to the lock, the permit or the counter when an exception comes?
+5. Who wakes the thread that waits? What if the signal came earlier?
+
+## Bug 1: the safe map that is not safe
+```java
+// broken
+class ReportCache {
+    private final Map<String, Report> cache = new ConcurrentHashMap<>();
+    Report get(String id) {
+        if (!cache.containsKey(id)) {
+            cache.put(id, build(id));      // build takes 2 seconds and costs money
+        }
+        return cache.get(id);
+    }
+}
+```
+
+**What goes wrong.** Each call on the map is safe. The three calls together are not. Several threads can find nothing and all build the same report. And if another thread removes the entry before the last line, `get` returns `null`.
+
+| Thread A | Thread B |
+|---|---|
+| `containsKey("r1")` is false | |
+| | `containsKey("r1")` is false |
+| builds r1 | builds r1 again |
+
+**Fix.** One atomic call: `computeIfAbsent`. Other threads that want the same key wait for the result.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    static final AtomicInteger builds = new AtomicInteger();
+    static final Map<String, String> cache = new ConcurrentHashMap<>();
+
+    static String get(String id) {
+        return cache.computeIfAbsent(id, k -> {
+            builds.incrementAndGet();
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return "report " + k;
+        });
+    }
+
+    public static void main(String[] args) throws Exception {
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < 8; i++) ts.add(Thread.ofPlatform().daemon().start(() -> get("r1")));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive(); }
+        assert builds.get() == 1 && get("r1").equals("report r1");
+    }
+}
+```
+
+**Say also:** the function runs while a part of the map is locked. It must be short and must not change the same map. For slow work, store a future in the map (see “single-flight” in round 2).
+
+## Bug 2: the lock that changes
+```java
+// broken
+class Visits {
+    private Integer count = 0;
+    void hit() {
+        synchronized (count) { count++; }
+    }
+}
+```
+
+**What goes wrong.** An `Integer` cannot change. `count++` creates or takes **another object** and stores it in the field. So the next thread locks a different object, and two threads are inside together.
+
+| Thread A | Thread B |
+|---|---|
+| locks the object 5 | |
+| reads 5, stores the object 6 | |
+| still inside the block | locks the object 6: it is free |
+| | both are inside, updates get lost |
+
+Small `Integer` objects come from a cache that the whole program shares. So a class that has nothing to do with yours may use the same lock.
+
+**Fix.** A lock is a `private final Object` and nothing else. For one counter, use `AtomicLong` or `LongAdder`.
+
+```java
+import java.util.*;
+
+public class Main {
+    static class Visits {
+        private final Object lock = new Object();      // final: always the same object
+        private int count;                             // guarded by lock
+        void hit() { synchronized (lock) { count++; } }
+        int get() { synchronized (lock) { return count; } }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Visits v = new Visits();
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < 4; i++) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            for (int k = 0; k < 50_000; k++) v.hit();
+        }));
+        for (Thread t : ts) { t.join(5000); assert !t.isAlive(); }
+        assert v.get() == 200_000 : v.get();
+    }
+}
+```
+
+## Bug 3: the lock that is never given back
+```python
+# broken
+lock = threading.Lock()
+
+def book(seat, user):
+    lock.acquire()
+    if seat not in seats:
+        raise ValueError("unknown seat")
+    seats[seat] = user
+    lock.release()
+```
+
+**What goes wrong.** With an unknown seat, the function ends before `release`. The lock stays closed for ever. The strange part: the request with the error is fine, and **all later ones** hang.
+
+| Request 1: seat "Z9" | Request 2: seat "A1" |
+|---|---|
+| takes the lock | |
+| raises `ValueError`, lock still taken | |
+| answers "400 bad request" | waits for the lock, for ever |
+
+**Fix.** `with lock:` gives it back on every way out. In Java it is `lock.lock(); try { … } finally { lock.unlock(); }`, in C++ `std::lock_guard`.
+
+```python
+import threading
+
+lock = threading.Lock()
+seats = {"A1": None}
+
+def book(seat, user):
+    with lock:
+        if seat not in seats:
+            raise ValueError("unknown seat")
+        if seats[seat] is not None:
+            return False                 # early return: also safe
+        seats[seat] = user
+        return True
+
+try:
+    book("Z9", "ann")
+except ValueError:
+    pass
+answers = []
+ts = [threading.Thread(target=lambda u=u: answers.append(book("A1", u)), daemon=True) for u in ("ann", "bob")]
+for t in ts: t.start()
+for t in ts: t.join(5)
+assert sorted(answers) == [False, True] and not lock.locked()
+```
+
+## Bug 4: the thread that does not hear "stop"
+```java
+// broken
+class Poller implements Runnable {
+    private boolean running = true;
+    public void run() { while (running) { checkOnce(); } }
+    public void stop() { running = false; }
+}
+```
+
+**What goes wrong.** Nothing connects the write in `stop` with the read in the loop. There is no happens-before between them. The JIT may see that the loop never changes `running`, read it once, and turn the loop into `while (true)`. It often works in a test and hangs only when the method is hot.
+
+| Main thread | Poller |
+|---|---|
+| | the compiled loop has read `true` once |
+| `running = false` | does not read again |
+| `join()` waits | runs for ever |
+
+**Fix.** `volatile` makes the change visible. If the loop also sleeps or waits, `volatile` alone is too slow: use `interrupt`, which wakes it as well.
+
+```java
+public class Main {
+    static class Poller implements Runnable {
+        private volatile boolean running = true;
+        long rounds;
+        public void run() {
+            while (running) {
+                rounds++;
+                try { Thread.sleep(10_000); }          // a long pause between two checks
+                catch (InterruptedException e) { return; }
+            }
+        }
+        void stop(Thread me) { running = false; me.interrupt(); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Poller p = new Poller();
+        Thread t = Thread.ofPlatform().daemon().start(p);
+        Thread.sleep(50);
+        long before = System.nanoTime();
+        p.stop(t);
+        t.join(5000);
+        assert !t.isAlive();
+        assert System.nanoTime() - before < 4_000_000_000L : "it waited for the end of the pause";
+    }
+}
+```
+
+## Bug 5: the signal that came too early
+```cpp
+// broken
+std::mutex m;
+std::condition_variable ready;
+
+void loader()  { load_config(); ready.notify_one(); }
+void server()  { std::unique_lock lock(m); ready.wait(lock); serve(); }
+```
+
+**What goes wrong.** A condition variable has no memory. If the loader is faster, nobody waits yet, and the signal is lost. The server then waits for ever. The other way round is bad too: `wait` may return without any signal (a spurious wake-up), and the server starts without its configuration.
+
+| Loader | Server |
+|---|---|
+| loads the file quickly | |
+| `notify_one`: nobody is waiting | |
+| ends | `wait`: sleeps for ever |
+
+**Fix.** Keep the fact in a variable, change it under the lock, and wait **for the fact**.
+
+```cpp
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+
+std::mutex m;
+std::condition_variable changed;
+bool ready = false;                 // guarded by m
+std::string config;                 // written before ready becomes true
+
+void loader() {
+    std::string c = "port=80";
+    { std::lock_guard g(m); config = c; ready = true; }
+    changed.notify_one();
+}
+
+int main() {
+    std::jthread fast(loader);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));      // the signal is long gone
+    std::unique_lock lock(m);
+    bool ok = changed.wait_for(lock, std::chrono::seconds(5), [] { return ready; });
+    assert(ok && config == "port=80");
+}
+```
+
+## Bug 6: every thread sees the same i
+```cpp
+// broken
+std::vector<std::thread> ts;
+for (int i = 0; i < 4; ++i)
+    ts.emplace_back([&] { work(i); });
+for (auto& t : ts) t.join();
+```
+
+**What goes wrong.** `[&]` stores a reference to `i`, not its value. While the threads start, the loop changes `i`. After the loop, `i` does not even exist any more. Some parts are done twice, some never, and reading `i` is undefined behaviour.
+
+| Loop | Thread 0 |
+|---|---|
+| i = 0, starts thread 0 | not running yet |
+| i = 1, starts thread 1 | |
+| i = 2 | reads i: 2 instead of 0 |
+
+**Fix.** Copy what the thread needs. Rule: a lambda for another thread captures by value, and by reference only what surely lives longer than the thread.
+
+```cpp
+#include <cassert>
+#include <thread>
+#include <vector>
+
+int main() {
+    std::vector<int> done(4, 0);                       // lives longer than the threads
+    {
+        std::vector<std::jthread> ts;
+        for (int i = 0; i < 4; ++i)
+            ts.emplace_back([i, &done] { done[i] += 1; });   // i copied, each thread has its own place
+    }                                                  // jthread joins here
+    assert((done == std::vector<int>{1, 1, 1, 1}));
+}
+```
+
+Python has the same trap: `Thread(target=lambda: work(i))` in a loop. Pass `args=(i,)`. Java does not compile it, because a lambda may only use variables that do not change.
+
+## Bug 7: the thread that waits for itself
+```python
+# broken
+class Wallet:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cents = 0
+    def add(self, cents):
+        with self._lock:
+            self._cents += cents
+    def add_all(self, many):
+        with self._lock:
+            for c in many:
+                self.add(c)
+```
+
+**What goes wrong.** `add_all` holds the lock and calls `add`, which wants the same lock. `threading.Lock` does not ask who has it. So the thread waits for itself. One thread is enough for this deadlock.
+
+| Step | The only thread |
+|---|---|
+| 1 | `add_all` takes the lock |
+| 2 | `add` asks for the lock: taken |
+| 3 | waits for the owner, which is itself |
+
+**Fix.** Public methods take the lock, private ones expect that it is taken. An `RLock` (Java's `synchronized` works like one) also ends the hang, but it hides the fact that you no longer know who holds what.
+
+```python
+import threading
+
+class Wallet:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cents = 0
+    def add(self, cents):
+        with self._lock:
+            self._add(cents)
+    def add_all(self, many):
+        with self._lock:                 # all of them or none is visible to others
+            for c in many:
+                self._add(c)
+    def _add(self, cents):               # the caller holds the lock
+        self._cents += cents
+    def total(self):
+        with self._lock:
+            return self._cents
+
+w = Wallet()
+ts = [threading.Thread(target=w.add_all, args=([1, 2, 3] * 100,), daemon=True) for _ in range(4)]
+for t in ts: t.start()
+for t in ts: t.join(5)
+assert not any(t.is_alive() for t in ts) and w.total() == 2400
+```
+
+A relative of this bug: calling a function **of the user** (a callback) while you hold the lock. You do not know which locks it takes. Copy the list of callbacks under the lock and call them after it.
+
+## Bug 8: the limit that grows
+```java
+// broken
+Semaphore slots = new Semaphore(10);
+
+Response call(Request r) throws InterruptedException {
+    try {
+        if (!slots.tryAcquire(100, TimeUnit.MILLISECONDS)) return Response.busy();
+        return backend.send(r);
+    } finally {
+        slots.release();
+    }
+}
+```
+
+**What goes wrong.** The `finally` also runs when we got **no** permit. Then we give back something that we never had. A Java semaphore does not check this: the number of permits grows with each refusal. Under load, when the limit is needed most, it disappears.
+
+| Request | Permits before | What happens | Permits after |
+|---|---|---|---|
+| 11th, waits 100 ms | 0 | refused, but `finally` releases | 1 |
+| 12th | 1 | goes in: 11 calls at the backend | 0 |
+
+**Fix.** First acquire, then `try`. The `finally` belongs only to those who have a permit.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    static final Semaphore slots = new Semaphore(2);
+    static final AtomicInteger now = new AtomicInteger(), most = new AtomicInteger(), refused = new AtomicInteger();
+
+    static void call() throws InterruptedException {
+        if (!slots.tryAcquire(5, TimeUnit.MILLISECONDS)) { refused.incrementAndGet(); return; }
+        try {
+            most.accumulateAndGet(now.incrementAndGet(), Math::max);
+            Thread.sleep(100);
+        } finally {
+            now.decrementAndGet();
+            slots.release();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < 20; i++) ts.add(Thread.ofPlatform().daemon().start(() -> {
+            try { for (int k = 0; k < 5; k++) call(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }));
+        for (Thread t : ts) { t.join(8000); assert !t.isAlive(); }
+        assert most.get() <= 2 && refused.get() > 0 : most + " " + refused;
+        assert slots.availablePermits() == 2 : "permits were lost or invented";
+    }
+}
+```
+
+In Python, `BoundedSemaphore` raises an error if you release too often. Use it for limits.
+
+## The eight bugs on one page
+| Looks like | Is really | Ask yourself |
+|---|---|---|
+| Safe map, two calls | Check, then act | Is it one atomic step? |
+| `synchronized (field)` | Different locks | Can the lock object change? |
+| `acquire` … `release` | Lock lost on error | What about each exit? |
+| A plain stop flag | Not visible | Where is the happens-before? |
+| `wait` without a condition | Lost signal | Where is the fact stored? |
+| `[&]` in a thread | Shared or dead variable | Who lives longer? |
+| A method calls a method | Waits for itself | Which locks do I hold here? |
+| `finally { release }` | Invented permits | Did I really acquire? |
+
+```real
+Where: Code reviews, and the part of an interview where they give you code instead of a task.
+Problem: A payment service limited its calls to a slow partner to 20 with a semaphore. In quiet times it worked. On a busy day the partner reported 300 calls at the same time.
+Fix: The release stood in a `finally` that also ran after a refused request (bug 8). The acquire moved in front of the `try`, and a metric now shows the free permits. It may never be above 20.
+Problem: Tests did not find it, because no test had more requests than permits.
+Fix: Test the limit itself: start more threads than permits, measure the highest number inside, and check at the end that the number of permits is the same as at the start.
+```
+
 @@quiz
 ? Which of these does each thread have for itself, not shared with the other threads of the process?
 - The global variables
@@ -3245,6 +5411,67 @@ A weak answer: "We use sticky sessions, so the same user always reaches the same
 + 5
 - 2
 ! 4,000 × 0.005 = 20 cores. At 50% that is 40 cores, so 5 machines.
+? In Building H2O, a semaphore with 2 permits for H and one with 1 permit for O limit who is inside. Why is a barrier needed too?
+- To make the program faster
+- Because semaphores do not work between threads of different kinds
++ Without it, an H could print and give its permit back before the molecule is complete
+- To limit the number of threads
+! The permits limit the number, but they do not make the threads wait for each other. The barrier lets nobody print until two H and one O are there.
+? A bounded queue uses the semaphores `free` and `filled` and a lock for the list. A producer takes the lock first and then waits for `free`. What happens when the queue is full?
+- The item is lost
+- The queue grows above its limit
+- Nothing special, the semaphore protects it
++ A deadlock: the consumer cannot take the lock to make space
+! Never wait for something while you hold the lock that the other side needs. Acquire the semaphore first, then the lock.
+? A crawler with several workers ends when the queue of addresses is empty. What is wrong?
++ A worker may still be reading a page that brings new addresses
+- The queue can never become empty
+- The set of seen pages grows too fast
+- Nothing, this is the usual rule
+! Count the open fetches: up before a page is given to a worker, down after its links are registered. The end is reached at 0.
+? `if (!map.containsKey(k)) map.put(k, build(k));` on a `ConcurrentHashMap`. What is true?
+- It is safe, because the map is safe for threads
++ Two threads can both build the value
+- It throws a `ConcurrentModificationException`
+- It can destroy the map
+! Each call is atomic, the pair is not. Use `computeIfAbsent`, or put a future into the map for slow work.
+? What is wrong with `synchronized (count) { count++; }` when `count` is an `Integer` field?
+- `Integer` cannot be used as a lock
+- It is only slow
++ `count++` stores another object, so the next thread locks a different one
+- Nothing, if the field is private
+! A lock must always be the same object. Use a `private final Object`.
+? `try { if (!slots.tryAcquire(...)) return busy(); work(); } finally { slots.release(); }` What happens after many refused calls?
+- The semaphore runs out of permits
+- A deadlock
+- An exception for each refused call
++ The number of permits grows, and the limit disappears
+! The `finally` also runs when no permit was taken. Acquire before the `try`.
+? One thread of a scheduler waits for a task that is due in 60 seconds. A new task for 1 second from now arrives. What must `schedule` do?
++ Signal the thread, so that it computes a new waiting time
+- Start a second thread
+- Nothing, the heap sorts itself
+- Remove the 60-second task and add it again
+! The heap has the right order, but the thread still sleeps for the old time. Signal when the new task is on top.
+? A striped hash map must resize. A thread holds the lock of stripe 9 and now takes all locks from 0 to 15. What can happen?
+- Nothing, locks can be taken in any order
++ A deadlock with another resize that holds 0 to 8 and waits for 9
+- The map loses the keys of stripe 9
+- Only a slower resize
+! All must take the locks in the same order from the start. So release your own stripe first, then take all from 0 upwards, and check if the resize is still needed.
+? A method waits with `cond.await(100 ms)` in a loop and passes the full 100 ms each time. What is the effect?
+- It always ends after 100 ms
+- It misses signals
++ With many wake-ups, it can wait much longer than 100 ms
+- It uses 100% CPU
+! Each wake-up starts the time again. Compute the end time once, or go on with the time that is left.
+? What does single-flight do that a cache does not?
+- It stores results for longer
+- It limits the size of the memory
+- It refuses requests when the load is high
++ It joins calls for the same key that run at the same time into one load
+! After the load, the entry is removed. A cache keeps results, single-flight only prevents double work at the same moment.
+
 @@qa
 ? {0-1*} What is the difference between a process and a thread?
 ! A process has its own memory, file table and at least one thread. Threads of one process share memory and files, but each has its own stack and registers.
@@ -3370,6 +5597,55 @@ Then I look at the messages per second, and at the bad day: when a node dies, it
 ! I run the tests with a race detector: ThreadSanitizer for C and C++, `-race` for Go. I write stress tests in which many threads start together at a barrier, repeat thousands of times, and check a rule such as "the total stays the same". For check-then-act bugs, I add a random delay in the gap. For several servers, I start two instances against one real database.
 ? {2-3} Why does adding threads make some programs slower?
 ! Waiting for a shared lock limits the gain, which is Amdahl's law. The exchange of data between cores grows with the number of pairs, so throughput can fall after a peak, which is the Universal Scalability Law. More threads than cores also add switches and cold caches. I measure at 1, 2, 4, 8 and 16 threads and stop at the peak.
+? {1-2} `CountDownLatch` or `CyclicBarrier`?
+! A latch waits for **events**: some threads count down, others wait until it is 0. It works once. A barrier waits for **threads**: each one arrives and waits until all are there. Then it starts again for the next round.
+
+"Start serving when three caches are loaded" is a latch. "Eight workers finish step 1 before any begins step 2" is a barrier. A second difference: if one thread fails at a barrier, it breaks for all, and they get a `BrokenBarrierException`. With a latch, a thread that dies before `countDown` leaves the others waiting, so I count down in a `finally` and wait with a timeout.
+? {1-2} You may not use the library. How do you build a thread pool?
+! State: a queue with a limit, a list of workers, and a flag for running, shutting down or stopped. One lock guards it, and one condition says "there is work or the state has changed".
+
+Each worker loops: get the next task under the lock, release the lock, run the task, catch everything it throws. `submit` rejects if the pool is closed or the queue is full. Shutdown sets the flag and wakes **all** workers. They finish the queue and end. I would say early that the task never runs under the lock.
+? {1-2} What is the difference between `shutdown` and `shutdownNow`, and how do you use both?
+! `shutdown` takes no new tasks and finishes the queued ones. `shutdownNow` interrupts the running tasks and returns the ones that have not started. It is only a request: a task that ignores the interrupt runs on.
+
+In a service I call `shutdown`, wait with `awaitTermination` for some seconds, less than the grace period of the platform, and then `shutdownNow`. The tasks from the returned list are logged or saved.
+? {1-2} Is code correct if it uses only thread-safe classes?
+! Not automatically. Each call is safe, but two calls together are not one step. `if (!map.containsKey(k)) map.put(k, v)` lets two threads through. The same is true for `if (!queue.isEmpty()) queue.remove()`.
+
+I look for "check, then act" and use one atomic operation: `putIfAbsent`, `computeIfAbsent`, `merge`, `poll`. If the rule covers two objects, no such method helps, and I need my own lock around both.
+? {1-2} How do you transfer money between two accounts without a deadlock?
+! One lock per account, and always lock the smaller id first, no matter which one pays. So a circle of waiting threads is impossible. The check of the balance and both changes happen under both locks. If both accounts are the same, I return early.
+
+If I cannot define an order, I use `tryLock` with a timeout, give everything back and retry after a random pause. In a database the same rule holds for rows inside one transaction.
+? {1-2} How do you stop a thread in the right way?
+! Nobody can safely kill a thread from outside. It could hold a lock or leave half of a change. So I **ask** it: a `volatile` flag for a loop that computes, and `interrupt` for one that waits or sleeps, because the interrupt wakes it.
+
+The thread must react: end its loop, clean up in `finally`, and not swallow `InterruptedException`. If a method cannot throw it, it sets the flag again with `Thread.currentThread().interrupt()`. In Python I use an `Event` and wait on it instead of `sleep`.
+? {1-2} How do you know that a job is finished if tasks create new tasks?
+! Not by an empty queue, because a running task may still add something. I count the open tasks: add one **before** a task is submitted, subtract one after it has registered its children. At 0 everything is done.
+
+A simpler design gives all state to one thread. The workers only return results to it, and it holds the counter and the set of seen items without any lock. In Java, a `Phaser` or a `ForkJoinPool` with `join` can do the counting too.
+? {2-3} Design a scheduler for delayed tasks. What is the difficult case?
+! A heap by due time, one lock and one condition. The thread waits exactly until the first task is due. The difficult case is a new task that is **earlier** than the current first one: `schedule` must signal, or the thread sleeps too long.
+
+The thread only watches the time and gives tasks to a pool, so a slow task does not delay others. I use the monotonic clock. Cancel marks the task, and it is skipped later. For millions of timers that are mostly cancelled, such as request timeouts, I would use a timing wheel with O(1) for add and cancel.
+? {2-3} How do you make a read-write lock that starves nobody?
+! If readers may always join, a writer can wait for ever. If writers go first, readers can. A fair lock lets threads in by order of arrival. Readers that stand next to each other enter together, but a reader does not pass a writer that waits.
+
+I build it with tickets: a reader that enters calls the next number at once, a writer calls it only when it leaves. The price is less parallel reading. And taking the read lock twice in one thread can now deadlock, if a writer waits in between.
+? {2-3} 500 requests miss the same cache key at once. What do you do in the code?
+! Single-flight. The first request puts a future into a map with `putIfAbsent` and loads the value. The others find the future and wait for it, with a timeout. After the load, the entry is removed, also after an error, so that the next call can try again.
+
+It works per server. With 50 servers there are at most 50 loads, which is often fine. Otherwise I add a short lock in Redis, or I refresh popular keys before they end, so that nobody waits at all.
+? {2-3} Why is it dangerous to call a callback while you hold a lock?
+! I do not know what the foreign code does. It may be slow, and then everybody waits. It may take another lock, and together with a second thread that is a deadlock. Or it calls back into my object: with a lock that is not reentrant it hangs, with a reentrant one it sees my state in the middle of a change.
+
+So I copy what I need under the lock, for example the list of listeners, release the lock, and then call them. The cost: a listener that was just removed may be called once more. I write that in the documentation.
+? {2-3} How do you test a class that many threads will use?
+! First I write down the rule that must always hold, such as "the sum of all accounts stays the same". Then many threads start together behind a barrier, do thousands of random operations, and I check the rule at the end. Every join has a timeout, so a deadlock becomes a failed test and not a test that hangs.
+
+For one exact order of events I use latches that stop a thread at the interesting point, never `sleep`. In C, C++ and Go I add the thread sanitizer, for Java there is jcstress for small atomic pieces. A green test proves little, so the review of "which lock guards which field" stays necessary.
+
 @@sources
 - Linux manual: futex(2) | https://man7.org/linux/man-pages/man2/futex.2.html
 - Linux manual: epoll(7) | https://man7.org/linux/man-pages/man7/epoll.7.html
@@ -3414,3 +5690,9 @@ Then I look at the messages per second, and at the bad day: when a node dies, it
 - Interview questions: Devinterview concurrency | https://github.com/Devinterview-io/concurrency-interview-questions
 - Interview questions: upGrad multithreading | https://www.upgrad.com/blog/multithreading-interview-questions-and-answers/
 - Interview questions: techinterview.org | https://www.techinterview.org/post/3233460375/concurrency-and-multithreading-interview-questions-2026/
+- LeetCode: new concurrency problems | https://leetcode.com/discuss/general-discussion/332875/official-new-concurrency-problems
+- PracHub: worker thread pool with futures and shutdown | https://prachub.com/interview-questions/design-and-implement-a-worker-thread-pool-with-futures-and-shutdown
+- HackerNoon: top 5 concurrency interview questions | https://hackernoon.com/top-5-concurrency-interview-questions-for-software-engineers-x48i30qu
+- Tpoint Tech: Java concurrency interview questions | https://www.tpointtech.com/java-concurrency-interview-questions
+- Javarevisited: CyclicBarrier and CountDownLatch | https://javarevisited.substack.com/p/difference-between-cyclicbarrier
+- Stackademic: Java concurrency questions | https://blog.stackademic.com/most-java-developers-cant-answer-these-concurrency-questions-can-you-9e2e94937770

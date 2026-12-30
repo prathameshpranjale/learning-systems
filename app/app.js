@@ -1,6 +1,6 @@
 (function () {
   const T = window.TOPICS, KEY = 'interview-prep', $ = (s, r) => (r || document).querySelector(s), main = $('#main'), nav = $('#nav');
-  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, tests: [] }, load());
+  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, solved: {}, tests: [] }, load());
   let timer = null, keys = null, level = 'all', hot = false, started = false;
   const calm = !window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -21,11 +21,12 @@
     ['Week 4: AI engineering', ['llm-rag', 'llm-architecture', 'ai-tools']],
     ['Week 5: design and practice aloud', ['lld-patterns', 'case-studies']],
     ['Weeks 6 to 9: system design from the lowest level', ['cpu-memory', 'concurrency', 'containers', 'storage-engines', 'caching', 'distributed-systems']],
-    ['Weeks 10 and 11: inside the languages', ['python', 'java', 'c-cpp']]
+    ['Weeks 10 and 11: inside the languages', ['python', 'java', 'c-cpp']],
+    ['Weeks 12 to 14: the coding round', ['dsa']]
   ].map(([name, ids]) => [name, ids.map(id => T.find(t => t.id === id)).filter(Boolean)]).filter(p => p[1].length);
   const ORDER = PLAN.flatMap(p => p[1]);
   // Short names for the menu and the drawing on the home page. Page titles stay complete.
-  const SHORT = { networks: 'Networks', linux: 'Linux', sql: 'SQL and databases', 'system-design': 'System design', 'llm-rag': 'LLMs and RAG', 'llm-architecture': 'LLM architecture', 'ai-tools': 'AI tools and agents', 'lld-patterns': 'Low-level design', 'case-studies': 'Case studies', 'api-design': 'API design', 'cpu-memory': 'CPU and memory', concurrency: 'Concurrency', containers: 'Docker', 'http-https': 'HTTP and TLS', 'storage-engines': 'Storage engines', caching: 'Caching', 'distributed-systems': 'Distributed systems', python: 'Python', java: 'Java and the JVM', 'c-cpp': 'C and C++' };
+  const SHORT = { networks: 'Networks', linux: 'Linux', sql: 'SQL and databases', 'system-design': 'System design', 'llm-rag': 'LLMs and RAG', 'llm-architecture': 'LLM architecture', 'ai-tools': 'AI tools and agents', 'lld-patterns': 'Low-level design', 'case-studies': 'Case studies', 'api-design': 'API design', 'cpu-memory': 'CPU and memory', concurrency: 'Concurrency', containers: 'Docker', 'http-https': 'HTTP and TLS', 'storage-engines': 'Storage engines', caching: 'Caching', 'distributed-systems': 'Distributed systems', python: 'Python', java: 'Java and the JVM', 'c-cpp': 'C and C++', dsa: 'Algorithms' };
   const short = t => SHORT[t.id] || t.title;
   // Seven areas. Each has one colour (data-zone in style.css) that follows its topics through the menu, the lessons and the quiz.
   // The home page draws them as one system: a request comes in on the left and ends on a disk.
@@ -34,10 +35,15 @@
     ['net', 'A request travels', ['networks', 'dns', 'tcp-udp', 'http-https']],
     ['svc', 'Services answer', ['api-design', 'microservices', 'caching']],
     ['data', 'Data is kept', ['sql', 'storage-engines']],
-    ['code', 'Your code runs', ['python', 'java', 'c-cpp', 'lld-patterns']],
+    ['code', 'Your code runs', ['dsa', 'python', 'java', 'c-cpp', 'lld-patterns']],
     ['host', 'On a machine', ['linux', 'containers', 'concurrency', 'cpu-memory']],
     ['ai', 'With a model', ['llm-architecture', 'llm-rag', 'ai-tools']]
   ];
+  // Coding problems. The same one can stand in several lessons: "solved" belongs to its id, not to its place.
+  const GROUPS = [['dsa', 'Algorithms'], ['concurrency', 'Multithreading'], ['lld-patterns', 'SOLID and design'], ['python', 'Python'], ['java', 'Java'], ['c-cpp', 'C and C++']].filter(g => T.some(t => t.id === g[0] && t.lessons.some(l => l.problems)));
+  const uniq = ps => ps.filter((p, i) => ps.findIndex(q => q.id === p.id) === i);
+  const ALL = uniq(GROUPS.flatMap(([id]) => T.find(t => t.id === id).lessons.flatMap(l => l.problems || [])));
+  const solved = ps => ps.filter(p => S.solved[p.id]).length;
   const zone = t => (MAP.find(m => m[2].includes(t.id)) || ['whole'])[0];
   const pct = t => Math.round(readCount(t) / t.lessons.length * 100);
   const minutes = (t, left) => t.lessons.reduce((n, l, i) => n + (left && S.read[t.id + '/' + i] ? 0 : l.minutes), 0);
@@ -48,7 +54,7 @@
     const item = (h, k, i, l, z) => `<a class="item" href="${h}" data-k="${k}"${z ? ` data-zone="${z}"` : ''}>${ic(i)}<span>${l}</span><span class="n"></span></a>`;
     nav.innerHTML = `<a class="brand" href="#/">${LOGO}<span>Learning Systems</span></a><div class="menu">` + item('#/', '', 'house', 'Home') +
       PLAN.map(([name, ts]) => { const [wk, about] = name.split(': '); return `<details class="wk"><summary>${ic('chevron-right')}<span><b>${cap(about)}</b><small>${wk}</small></span><span class="n"></span></summary><div>${ts.map(t => item('#/t/' + t.id, t.id, t.id, esc(short(t)), zone(t))).join('')}</div></details>`; }).join('') +
-      '<h2>Practice</h2>' + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
+      '<h2>Practice</h2>' + item('#/problems', 'problems', 'list-checks', 'Coding problems') + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
   }
   const cap = s => s[0].toUpperCase() + s.slice(1);
   function drawNav(cur) {
@@ -61,7 +67,7 @@
         const p = pct(t), v = $('.v', n); a.classList.toggle('full', p === 100);
         if (!v) n.innerHTML = ring(p) + ic('check') + '<span class="sr"></span>'; else { v.style.strokeDashoffset = 100 - p; p ? v.removeAttribute('opacity') : v.setAttribute('opacity', 0); }
         $('.sr', n).textContent = `${readCount(t)} of ${t.lessons.length} lessons read`; a.title = $('.sr', n).textContent;
-      } else n.textContent = k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
+      } else n.textContent = k === 'problems' ? solved(ALL) + '/' + ALL.length : k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
     });
     nav.querySelectorAll('.wk').forEach((d, i) => {
       const ts = PLAN[i][1], n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0);
@@ -88,11 +94,12 @@
       ${next ? `<a class="cta" data-zone="${zone(next[0])}" href="#/t/${next[0].id}/${next[1]}"><span class="tile">${ic(next[0].id)}</span><span><small>${read ? 'Continue with' : 'Start with'} ${esc(short(next[0]))}</small><b>${esc(next[0].lessons[next[1]].title)}</b></span><span class="go">${ic('arrow-right')}</span></a>` : `<a class="cta" href="#/test"><span class="tile">${ic('graduation-cap')}</span><span><small>You have read every lesson</small><b>Take a mock test</b></span><span class="go">${ic('arrow-right')}</span></a>`}</div>
       <div class="total">${ring(read / total * 100)}<p><b>${read && read < total / 100 ? '<1' : Math.floor(read / total * 100)}%</b><span>${read} of ${total} lessons</span></p><p class="left">${left ? `About ${hours(left)} of reading ${read ? 'left' : 'in all'}` : 'All lessons read'}</p></div></div>
       <div class="map" role="group" aria-label="All topics as one system">${MAP.map(([k, l, ids]) => { const ts = ids.map(id => T.find(x => x.id === id)).filter(Boolean), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0); return `<section class="zone z-${k}" data-zone="${k}"><h2>${l}<span>${Math.floor(n / m * 100)}%</span></h2><div>${ids.map(row).join('')}</div><i class="meter"><i style="width:${n / m * 100}%"></i></i></section>`; }).join('')}</div></section>
-      <h2 class="big">Your plan</h2><p class="lead">${left === all ? 'An hour a day covers everything in eleven weeks.' : left ? 'Go in this order. Each week builds on the one before.' : 'You finished the whole plan.'}</p><ol class="plan">` +
+      <h2 class="big">Your plan</h2><p class="lead">${left === all ? 'An hour a day covers the reading in about twelve weeks. Coding problems need extra time.' : left ? 'Go in this order. Each week builds on the one before.' : 'You finished the whole plan.'}</p><ol class="plan">` +
       PLAN.map(([name, ts]) => {
         const [wk, about] = name.split(': '), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0), rest = ts.reduce((a, t) => a + minutes(t, true), 0), now = next && ts.includes(next[0]);
         return `<li class="${n === m ? 'full' : now ? 'now' : ''}"><i class="dot">${n === m ? ic('check') : ''}</i><div class="wk1"><small>${wk}</small><h3>${cap(about)}</h3></div><p class="chips">${ts.map(t => { const q = S.quiz[t.id]; return `<a class="chip" data-zone="${zone(t)}" href="#/t/${t.id}">${ic(t.id)}${esc(short(t))}${q ? `<small>quiz ${q.best}/${q.total}</small>` : ''}</a>`; }).join('')}</p><p class="wr"><b>${rest ? hours(rest) + (n ? ' left' : '') : 'All read'}</b><span>${n} of ${m} lessons</span></p></li>`;
-      }).join('') + `</ol><h2 class="big">Practice</h2><div class="trio">
+      }).join('') + `</ol><h2 class="big">Practice</h2><div class="trio four">
+      <a class="pcard" data-zone="code" href="#/problems"><span class="tile">${ic('list-checks')}</span><b>Coding problems</b><span>LeetCode problems by pattern, with the key idea of each.</span><em>${solved(ALL)} of ${ALL.length} solved</em></a>
       <a class="pcard" data-zone="data" href="#/lab/0"><span class="tile">${ic('table')}</span><b>SQL lab</b><span>Write real queries against a small shop database in your browser.</span><em>${Object.keys(S.sql).length} of ${LAB.tasks.length} tasks solved</em></a>
       <a class="pcard" data-zone="svc" href="#/test"><span class="tile">${ic('timer')}</span><b>Mock test</b><span>Mixed questions, one minute each, answers at the end.</span><em>${last ? `Last result: ${last.score} of ${last.total} on ${esc(last.date)}` : 'Not taken yet'}</em></a>
       <a class="pcard" data-zone="ai" href="#/mistakes"><span class="tile">${ic('rotate-ccw')}</span><b>My mistakes</b><span>Questions you got wrong, until you answer them correctly.</span><em>${wrong ? plural(wrong, 'question') + ' to review' : 'Nothing to review'}</em></a></div>`;
@@ -100,6 +107,42 @@
 
   const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
   const head = (t, tab) => `<header class="mini"><span class="tile">${ic(t.id)}</span><h1 class="small">${esc(t.title)}</h1></header>${tabs(t, tab)}`;
+
+  // One row per problem. home: where a task lives that is not on LeetCode.
+  const prob = (p, home) => `<li class="prob" data-p="${p.id}"><button type="button" class="tick" aria-pressed="false">${ic('check')}</button><div class="pt">${p.s ? `<a href="https://leetcode.com/problems/${p.s}/" target="_blank" rel="noopener noreferrer"><small>${p.id}</small><span>${p.t}${ic('external-link')}<span class="sr">(opens LeetCode)</span></span></a>` : home ? `<a href="${home}">${p.t}</a>` : `<b>${p.t}</b>`}</div><span class="tags">${p.core ? '<span class="tag core">Do first</span>' : ''}${p.paid ? '<span class="tag">Premium</span>' : ''}${p.s ? '' : '<span class="tag">Not on LeetCode</span>'}<span class="tag d-${p.d}">${p.d}</span></span><button type="button" class="key" aria-expanded="false">${ic('lightbulb')}Key idea</button><div class="idea" hidden><p>${p.h}</p>${p.f ? `<p><b>Follow-up:</b> ${p.f}</p>` : ''}</div></li>`;
+  function bindProbs(box, cur, changed) {
+    box.querySelectorAll('.prob').forEach(li => {
+      const id = li.dataset.p, b = $('.tick', li), h = $('.key', li), name = $('.pt', li).textContent.replace('(opens LeetCode)', '');
+      const draw = () => { const on = !!S.solved[id]; li.classList.toggle('done', on); b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Solved: ' + name); b.title = on ? 'Solved. Click to undo' : 'Mark as solved'; };
+      draw(); b.onclick = () => { S.solved[id] ? delete S.solved[id] : S.solved[id] = 1; save(); draw(); drawNav(cur); changed && changed(); };
+      h.onclick = () => { const i = $('.idea', li); i.hidden = !i.hidden; h.setAttribute('aria-expanded', !i.hidden); };
+    });
+  }
+  // In a lesson: the build leaves one empty place per block of problems
+  function lessonProbs(t, l) {
+    let from = 0;
+    main.querySelectorAll('.read .probs').forEach(box => {
+      const ps = l.problems.slice(from, from += +box.dataset.n);
+      const count = document.createElement('p'), ul = document.createElement('ul'), draw = () => { count.textContent = `${solved(ps)} of ${ps.length} solved`; };
+      count.className = 'pcount'; ul.className = 'plist'; ul.innerHTML = ps.map(p => prob(p)).join(''); box.replaceChildren(count, ul); draw(); bindProbs(ul, t.id, draw);
+    });
+  }
+  let pf = { g: 'all', d: 'all', core: false, open: false };
+  function problems() {
+    const fits = p => (pf.d === 'all' || p.d === pf.d) && (!pf.core || p.core) && (!pf.open || !S.solved[p.id]);
+    const of = id => uniq(T.find(t => t.id === id).lessons.flatMap(l => l.problems || [])), base = pf.g === 'all' ? ALL : of(pf.g), seen = new Set();
+    const parts = GROUPS.filter(g => pf.g === 'all' || g[0] === pf.g).flatMap(([id, name]) => { const t = T.find(x => x.id === id); return order(t).map(i => { const l = t.lessons[i], ps = uniq(l.problems || []).filter(p => !seen.has(p.id) && seen.add(p.id)); return { t, i, name, l, all: ps, ps: ps.filter(fits) }; }); }).filter(x => x.ps.length);
+    const seg = (n, label, vs) => `<div class="seg" role="radiogroup" aria-label="${label}">${vs.map(([v, l, c]) => `<label><input type="radio" name="${n}" value="${v}"${pf[n] === v ? ' checked' : ''}><span>${l}${c === undefined ? '' : ` <small>${c}</small>`}</span></label>`).join('')}</div>`;
+    main.innerHTML = `<h1>Coding problems</h1><p class="lead">Interview problems by pattern. Try each one for 25 minutes before you open the key idea, then explain your solution and its cost aloud.</p>
+      <div class="pbar"><p><b></b><span></span></p><i class="meter"><i></i></i></div>
+      <div class="pfil">${seg('g', 'Area', [['all', 'All', ALL.length], ...GROUPS.map(([id, n]) => [id, n, of(id).length])])}${seg('d', 'Difficulty', [['all', 'All levels'], ['Medium', 'Medium'], ['Hard', 'Hard']])}
+      <label class="pill"><input type="checkbox" name="core"${pf.core ? ' checked' : ''}><span>Do first <small>${base.filter(p => p.core).length}</small></span></label><label class="pill"><input type="checkbox" name="open"${pf.open ? ' checked' : ''}><span>Not solved yet</span></label></div>` +
+      (parts.map(x => `<section class="pgroup" data-zone="${zone(x.t)}"><h2><a href="#/t/${x.t.id}/${x.i}">${esc(x.l.title)}${ic('arrow-right')}</a><small></small></h2><ul class="plist">${x.ps.map(p => prob(p, `#/t/${x.t.id}/${x.i}`)).join('')}</ul></section>`).join('') || '<div class="empty"><h2>No problems match</h2><p>Choose another level, or turn off “Do first” and “Not solved yet”.</p></div>') +
+      '<p class="mut">Links open leetcode.com. Problems marked “Premium” need a paid LeetCode account. Your “Solved” marks stay in this browser.</p>';
+    const draw = () => { const n = solved(base); $('.pbar b').textContent = `${n} of ${base.length}`; $('.pbar span').textContent = ' solved'; $('.pbar .meter i').style.width = n / base.length * 100 + '%'; main.querySelectorAll('.pgroup').forEach((s, i) => { $('h2 small', s).textContent = `${solved(parts[i].all)} of ${parts[i].all.length}`; }); };
+    draw(); bindProbs(main, 'problems', draw);
+    main.querySelectorAll('.pfil input').forEach(e => e.onchange = () => { pf[e.name] = e.type === 'checkbox' ? e.checked : e.value; const y = scrollY; problems(); scrollTo(0, y); $(`.pfil [name=${e.name}]${e.type === 'radio' ? ':checked' : ''}`).focus({ preventScroll: true }); });
+  }
 
   function realWorld(t) {
     const cards = t.lessons.map((l, i) => { const d = document.createElement('div'); d.innerHTML = l.html; return [l, i, [...d.querySelectorAll('.real')].map(x => { x.querySelector('h3').remove(); return x.outerHTML; }).join('')]; }).filter(c => c[2]);
@@ -124,7 +167,7 @@
     const side = (h, c, a, b) => `<a class="${c}" href="${h}"${c === 'fwd' ? ' id="next"' : ''}>${c === 'fwd' ? '' : ic('arrow-left')}<span><small>${a}</small><b>${esc(b)}</b></span>${c === 'fwd' ? ic('arrow-right') : ''}</a>`;
     main.innerHTML = `<article class="read"><header class="lh"><h1>${esc(l.title)}</h1><div class="meta"><span>${ic('book-open')}Lesson ${at + 1} of ${t.lessons.length}</span><span>${ic('clock')}${l.minutes} min</span><span class="isread">${ic('circle-check')}Read</span></div></header>${l.html}<div class="foot"><button type="button" id="mark"></button><div class="steps">${pv === undefined ? side('#/t/' + t.id, 'back', 'All lessons', short(t)) : side(`#/t/${t.id}/${pv}`, 'back', 'Previous', t.lessons[pv].title)}${end ? side(`#/t/${t.id}/quiz`, 'fwd', 'Finished? Test yourself', 'Take the quiz') : side(`#/t/${t.id}/${nx}`, 'fwd', 'Next', t.lessons[nx].title)}</div></div></article>`;
     const b = $('#mark'), lab = () => { const r = !!S.read[k]; b.innerHTML = ic(r ? 'circle-check' : 'check') + (r ? 'Read. Mark as unread' : 'Mark as read'); b.classList.toggle('on', r); $('.isread').hidden = !r; };
-    VIZ.mount(main);
+    VIZ.mount(main); lessonProbs(t, l);
     if (isMock(l)) hideAnswers();
     langTabs(); contents(); stories(); tools();
     lab();
@@ -208,7 +251,7 @@
       `<fieldset class="filter"><legend>Years of experience</legend><div class="seg">${[['all', 'All'], ['0-1', '0 to 1'], ['1-2', '1 to 2'], ['2-3', '2 to 3']].map(([v, l]) => `<label><input type="radio" name="lv" value="${v}"${v === level ? ' checked' : ''}><span>${l} <small>${n(v)}</small></span></label>`).join('')}</div><label class="pill"><input type="checkbox" id="hot"${hot ? ' checked' : ''}><span>${ic('flame')}Asked often <small>${t.qa.filter(q => q.hot).length}</small></span></label><p class="knew"></p></fieldset><div class="qas">` +
       (lv.length ? '' : '<p>No questions match. Choose another level or turn off “Asked often”.</p>') +
       lv.map(i => [t.qa[i], i]).map(([q, i]) => `<details data-i="${i}"><summary>${ic('chevron-right')}<span class="qt">${q.q}</span><span class="tags">${q.hot ? `<span class="tag hot">${ic('flame')}Asked often</span>` : ''}<span class="tag">${q.lv.replace('-', ' to ')} years</span><span class="tag st"></span></span></summary><div class="a">${q.a}<div class="act"><button type="button" data-v="good">${ic('check')}I knew it</button><button type="button" data-v="again">${ic('rotate-ccw')}Review again</button></div></div></details>`).join('') + '</div>' +
-      (t.sources.length ? `<h2>Where these questions come from</h2><p>Questions were collected from the pages below and reworded. The answers were written for this app. “Asked often” means the same subject came up on at least two pages we read. Experience levels are mostly our own estimate.</p><ul>${t.sources.map(s => `<li><a href="${s.u}" target="_blank" rel="noopener noreferrer">${s.n}</a></li>`).join('')}</ul>` : '');
+      (t.sources.length ? `<h2>Where these questions come from</h2><p>${t.id === 'dsa' ? 'The questions and answers were written for this app. The problem list, with its numbers, links and levels, was checked against the pages below. “Do first” is our own choice.' : 'Most questions were collected from the pages below and reworded, and some are our own. The answers were written for this app. “Asked often” means the same subject came up on at least two pages we read. Experience levels are mostly our own estimate.'}</p><ul>${t.sources.map(s => `<li><a href="${s.u}" target="_blank" rel="noopener noreferrer">${s.n}</a></li>`).join('')}</ul>` : '');
     main.querySelectorAll('[name=lv]').forEach(r => r.onchange = () => { level = r.value; qa(t); $('[name=lv]:checked').focus(); });
     $('#hot').onchange = e => { hot = e.target.checked; qa(t); $('#hot').focus(); };
     main.querySelectorAll('details').forEach(d => {
@@ -363,7 +406,7 @@
     const line = (h, z, i, a, b, c) => `<a role="option" data-zone="${z}" href="${h}"><span class="tile">${ic(i)}</span><span><b>${a}</b><small>${b}</small></span>${c ? `<em>${c}</em>` : ''}</a>`;
     const draw = () => {
       const s = inp.value.trim(); at = 0;
-      if (!s) { const n = nextUp(); list.innerHTML = '<h3>Go to</h3>' + (n ? line(`#/t/${n[0].id}/${n[1]}`, zone(n[0]), n[0].id, esc(n[0].lessons[n[1]].title), 'Your next lesson') : '') + line('#/lab/0', 'data', 'table', 'SQL lab', 'Write real queries') + line('#/test', 'svc', 'timer', 'Mock test', 'One minute per question') + line('#/mistakes', 'ai', 'rotate-ccw', 'My mistakes', 'Questions to review'); }
+      if (!s) { const n = nextUp(); list.innerHTML = '<h3>Go to</h3>' + (n ? line(`#/t/${n[0].id}/${n[1]}`, zone(n[0]), n[0].id, esc(n[0].lessons[n[1]].title), 'Your next lesson') : '') + line('#/problems', 'code', 'list-checks', 'Coding problems', 'LeetCode problems by pattern') + line('#/lab/0', 'data', 'table', 'SQL lab', 'Write real queries') + line('#/test', 'svc', 'timer', 'Mock test', 'One minute per question') + line('#/mistakes', 'ai', 'rotate-ccw', 'My mistakes', 'Questions to review'); }
       else {
         const q = s.toLowerCase(), stem = q.slice(0, Math.max(3, q.length - 2)), rank = t => short(t).toLowerCase().includes(q) ? 0 : q.length > 3 && short(t).toLowerCase().includes(stem) ? 1 : (t.title + ' ' + t.summary).toLowerCase().includes(q) ? 2 : 9, ts = ORDER.filter(t => rank(t) < 9).sort((a, b) => rank(a) - rank(b)).slice(0, 3), hits = lookup(s);
         list.innerHTML = (ts.length ? '<h3>Topics</h3>' + ts.map(t => line('#/t/' + t.id, zone(t), t.id, lit(short(t), s), esc(t.summary))).join('') : '') + (hits.length ? '<h3>Lessons</h3>' + hits.slice(0, 7).map(h => line(`#/t/${h.t.id}/${h.i}`, zone(h.t), h.t.id, lit(h.l.title, s), lit(h.s, s), esc(short(h.t)))).join('') + (hits.length > 7 ? line('#/search/' + encodeURIComponent(s), 'whole', 'search', `Show all ${hits.length} lessons`, 'Open the full list') : '') : ts.length ? '' : `<p class="none">No lesson contains “${esc(s)}”. Try a shorter word.</p>`);
@@ -383,14 +426,14 @@
   function route() {
     clearInterval(timer); timer = null; keys = null;
     const p = location.hash.replace(/^#\/?/, '').split('/'), t = p[0] === 't' && T.find(x => x.id === p[1]);
-    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world' }[p[2]], page = { lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
+    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world' }[p[2]], page = { problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
     let query = p.slice(1).join('/'); try { query = decodeURIComponent(query); } catch (e) { /* keep raw text */ }
     closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
     setTop(t, t ? (at ? at.title : tab) : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : page);
     drawNav(t ? t.id : page ? p[0] : '');
     if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (at) lesson(t, +p[2]); else topic(t); }
     else if (p[0] === 'lab') lab(LAB.tasks[p[1]] ? +p[1] : 0);
-    else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes();
+    else if (p[0] === 'problems') problems(); else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes();
     else if (p[0] === 'search') search(query);
     else home();
     document.body.classList.toggle('reading', !!at);

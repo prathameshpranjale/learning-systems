@@ -3618,6 +3618,778 @@ I calculate the memory: 1,000 requests per second for 0.4 s are 400 at a time. W
 
 A weak answer: `partners.parallelStream()`, which uses the common pool with one thread fewer than there are CPUs.
 
+@@lesson Coding round: implement it in Java
+Java interviews like to ask for the inside of the library: "write a HashMap", "write an iterator", "write a cache with a time limit". You know how these classes work from the earlier lessons. Here you build them.
+
+## The tasks
+Try each one for 25 to 35 minutes. Then compare.
+
+```problems
+java-hashmap | HashMap with resize and a fail-fast iterator | - | Hard core | Spread the hash, mask it with the length minus 1, chain the entries, double at 75%. A change counter makes the iterator fail fast. | Why can two threads lose entries during a resize?
+java-ttl-lru | Generic LRU cache with a time limit | - | Medium core | LinkedHashMap in access order, a value with its end time, and a clock that the test controls. | What is the lock for, if every method is only a few lines?
+java-collector | groupingBy written by hand | - | Hard | A Collector has four parts: supplier, accumulator, combiner, finisher. The inner collector fills one container per key. | When is the combiner called?
+java-streams | Three stream tasks: second best per group, running gaps, inverted index | - | Medium core | flatMap to pairs, then groupingBy with a downstream collector. Use collectingAndThen to finish a group. | Which of them would you rather write as a loop?
+java-immutable | Immutable class with a list, a date array and a builder | - | Medium core | Copy when values come in and when they go out. final fields alone do not protect what they point to. | What does a record give you, and what not?
+java-eventbus | Small typed event bus | - | Medium | A map from the class of the event to its handlers. Class.cast at one place keeps the rest type-safe. | One handler throws. What about the others?
+java-fanout | Ask many services at once, with a time limit and partial results | - | Hard core | One CompletableFuture per call, completeOnTimeout for each, allOf, then join. | Does the slow call stop when its time is over?
+```
+
+## Your own HashMap
+**Say first**: null keys go to bucket 0, the length is always a power of two, chains are linked lists, no trees. Not safe for threads.
+
+```java
+import java.util.*;
+
+public class Main {
+    static final class MyMap<K, V> implements Iterable<K> {
+        private static final class Node<K, V> {
+            final int hash; final K key; V value; Node<K, V> next;
+            Node(int hash, K key, V value, Node<K, V> next) { this.hash = hash; this.key = key; this.value = value; this.next = next; }
+        }
+        private Node<K, V>[] table = newTable(8);
+        private int size, changes;
+
+        @SuppressWarnings("unchecked")                         // Java cannot create a generic array
+        private static <K, V> Node<K, V>[] newTable(int n) { return (Node<K, V>[]) new Node<?, ?>[n]; }
+
+        private static int spread(Object key) {                // high bits take part too
+            int h = key == null ? 0 : key.hashCode();
+            return h ^ (h >>> 16);
+        }
+        private Node<K, V> find(Object key) {
+            int h = spread(key);
+            for (Node<K, V> n = table[h & (table.length - 1)]; n != null; n = n.next)
+                if (n.hash == h && Objects.equals(n.key, key)) return n;
+            return null;
+        }
+        V get(Object key) { Node<K, V> n = find(key); return n == null ? null : n.value; }
+
+        V put(K key, V value) {
+            Node<K, V> n = find(key);
+            if (n != null) { V old = n.value; n.value = value; return old; }   // not a structural change
+            if (size + 1 > table.length * 3 / 4) resize();
+            int h = spread(key), i = h & (table.length - 1);
+            table[i] = new Node<>(h, key, value, table[i]);
+            size++; changes++;
+            return null;
+        }
+        V remove(Object key) {
+            int h = spread(key), i = h & (table.length - 1);
+            for (Node<K, V> n = table[i], before = null; n != null; before = n, n = n.next) {
+                if (n.hash != h || !Objects.equals(n.key, key)) continue;
+                if (before == null) table[i] = n.next; else before.next = n.next;
+                size--; changes++;
+                return n.value;
+            }
+            return null;
+        }
+        private void resize() {
+            Node<K, V>[] bigger = newTable(table.length * 2);
+            for (Node<K, V> n : table) while (n != null) {
+                Node<K, V> next = n.next;                      // remember the rest first
+                int i = n.hash & (bigger.length - 1);          // the stored hash: no call of hashCode
+                n.next = bigger[i];
+                bigger[i] = n;
+                n = next;
+            }
+            table = bigger;
+        }
+        @Override public Iterator<K> iterator() {
+            return new Iterator<>() {
+                private final int expected = changes;
+                private int bucket = 0;
+                private Node<K, V> next = advance(null);
+
+                private Node<K, V> advance(Node<K, V> n) {
+                    if (n != null) n = n.next;
+                    while (n == null && bucket < table.length) n = table[bucket++];
+                    return n;
+                }
+                @Override public boolean hasNext() { return next != null; }
+                @Override public K next() {
+                    if (changes != expected) throw new ConcurrentModificationException();
+                    if (next == null) throw new NoSuchElementException();
+                    K key = next.key;
+                    next = advance(next);
+                    return key;
+                }
+            };
+        }
+    }
+
+    public static void main(String[] args) {
+        MyMap<Integer, Integer> mine = new MyMap<>();
+        Map<Integer, Integer> real = new HashMap<>();
+        Random random = new Random(1);
+        for (int i = 0; i < 200_000; i++) {                    // the same random steps on both
+            Integer k = random.nextInt(5000);
+            if (random.nextInt(3) > 0) assert Objects.equals(mine.put(k, i), real.put(k, i));
+            else assert Objects.equals(mine.remove(k), real.remove(k));
+        }
+        Set<Integer> keys = new HashSet<>();
+        for (Integer k : mine) keys.add(k);
+        System.out.println("same: " + (keys.equals(real.keySet()) && mine.size == real.size()) + ", table " + mine.table.length);
+
+        MyMap<String, Integer> small = new MyMap<>();
+        small.put(null, 1); small.put("tea", 2);
+        System.out.println(small.get(null) + " " + small.get("rice"));
+        try {
+            for (String k : small) small.remove(k);
+        } catch (ConcurrentModificationException e) { System.out.println("changed during the loop"); }
+    }
+}
+```
+
+```
+same: true, table 8192
+1 null
+changed during the loop
+```
+
+**Follow-ups**
+- *Why a power of two?* `h & (n - 1)` is a cheap remainder, and after doubling an entry stays at `i` or moves to `i + old length`.
+- *Why spread the hash?* The mask looks only at the low bits. Without it, keys that differ only in the high bits collide.
+- *Two threads?* Both may write the same bucket head, and one entry is lost. In old versions (before Java 8) a resize could even build a circle, and `get` ran for ever.
+- *`get` returns null: missing, or stored null?* You cannot know. That is why `containsKey` exists, and why `ConcurrentHashMap` forbids null.
+
+## A cache with size and time limit
+```java
+import java.util.*;
+import java.util.function.*;
+
+public class Main {
+    static final class Cache<K, V> {
+        private record Entry<V>(V value, long end) {}
+        private final Map<K, Entry<V>> map;
+        private final long ttl;
+        private final LongSupplier clock;
+
+        Cache(int max, long ttl, LongSupplier clock) {
+            if (max < 1) throw new IllegalArgumentException("max must be at least 1");
+            this.ttl = ttl;
+            this.clock = clock;
+            this.map = new LinkedHashMap<>(16, 0.75f, true) {        // true: order by last use
+                @Override protected boolean removeEldestEntry(Map.Entry<K, Entry<V>> eldest) { return size() > max; }
+            };
+        }
+        synchronized Optional<V> get(K key) {
+            Entry<V> e = map.get(key);                               // this read changes the order
+            if (e == null) return Optional.empty();
+            if (clock.getAsLong() - e.end() >= 0) { map.remove(key); return Optional.empty(); }
+            return Optional.of(e.value());
+        }
+        synchronized void put(K key, V value) {
+            map.put(key, new Entry<>(Objects.requireNonNull(value), clock.getAsLong() + ttl));
+        }
+    }
+
+    public static void main(String[] args) {
+        long[] now = {0};
+        Cache<String, Integer> c = new Cache<>(2, 10, () -> now[0]);
+        c.put("a", 1); c.put("b", 2);
+        c.get("a");                                                  // a is used, so b is the oldest
+        c.put("c", 3);
+        System.out.println(c.get("a") + " " + c.get("b") + " " + c.get("c"));
+        now[0] = 10;
+        System.out.println(c.get("a"));
+    }
+}
+```
+
+```
+Optional[1] Optional.empty Optional[3]
+Optional.empty
+```
+
+- `get` in access order **writes** to the map. So a read lock is not enough, even for reading.
+- Compare times as `now - end >= 0`, not `now >= end`. `System.nanoTime()` may overflow, and only the difference is safe.
+- In production, use Caffeine. Say so, and say what it does better: a better choice of what to remove, and no single lock.
+
+## groupingBy by hand, and three stream tasks
+```java
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+
+public class Main {
+    record Sale(String city, String item, int cents) {}
+
+    static <T, K, A, R> Collector<T, ?, Map<K, R>> groupBy(Function<? super T, ? extends K> key, Collector<? super T, A, R> inner) {
+        return Collector.<T, Map<K, A>, Map<K, R>>of(
+            TreeMap::new,                                                        // supplier: a new container
+            (map, t) -> inner.accumulator().accept(
+                map.computeIfAbsent(key.apply(t), k -> inner.supplier().get()), t),   // accumulator: one element
+            (left, right) -> {                                                   // combiner: only in parallel streams
+                right.forEach((k, a) -> left.merge(k, a, inner.combiner()));
+                return left;
+            },
+            map -> {                                                             // finisher: A becomes R
+                Map<K, R> out = new TreeMap<>();
+                map.forEach((k, a) -> out.put(k, inner.finisher().apply(a)));
+                return out;
+            });
+    }
+
+    public static void main(String[] args) {
+        List<Sale> sales = List.of(new Sale("Pune", "tea", 300), new Sale("Pune", "rice", 500), new Sale("Pune", "salt", 500),
+                                   new Sale("Goa", "tea", 200), new Sale("Goa", "rice", 100));
+
+        System.out.println(sales.parallelStream().collect(groupBy(Sale::city, Collectors.summingInt(Sale::cents))));
+
+        // 1. Second highest different amount per city
+        Map<String, Optional<Integer>> second = sales.stream().collect(Collectors.groupingBy(Sale::city, TreeMap::new,
+            Collectors.collectingAndThen(Collectors.mapping(Sale::cents, Collectors.toSet()),
+                set -> set.stream().sorted(Comparator.reverseOrder()).skip(1).findFirst())));
+        System.out.println(second);
+
+        // 2. Differences between neighbours
+        int[] days = {3, 7, 8, 15};
+        System.out.println(IntStream.range(1, days.length).mapToObj(i -> days[i] - days[i - 1]).toList());
+
+        // 3. Inverted index: word to the numbers of its lines
+        List<String> lines = List.of("tea and rice", "rice", "tea tea");
+        Map<String, Set<Integer>> index = IntStream.range(0, lines.size()).boxed()
+            .flatMap(i -> Arrays.stream(lines.get(i).split(" ")).map(w -> Map.entry(w, i)))
+            .collect(Collectors.groupingBy(Map.Entry::getKey, TreeMap::new,
+                Collectors.mapping(Map.Entry::getValue, Collectors.toCollection(TreeSet::new))));
+        System.out.println(index);
+    }
+}
+```
+
+```
+{Goa=300, Pune=1300}
+{Goa=Optional[100], Pune=Optional[300]}
+[4, 1, 7]
+{and=[0], rice=[0, 1], tea=[0, 2]}
+```
+
+- The results of 1 and 3 go into variables first. Inside `println(...)` the compiler cannot choose between its overloads and reports a long error.
+- "Second highest" has a trap: 500 appears twice in Pune. Ask whether equal amounts count once.
+- A stream is a bad fit when an element needs its neighbour. Going over the index, as in 2, or a plain loop is honest.
+- `TreeMap` does not allow a null key. `Collectors.groupingBy` does not either: it throws a `NullPointerException`.
+
+## An immutable class with a builder
+**Task.** An order with an ID, a list of items and an array of codes. Nobody may change it after it is built.
+
+```java
+import java.util.*;
+
+public class Main {
+    static final class Order {                                  // final: no subclass can add a setter
+        private final String id;
+        private final List<String> items;
+        private final int[] codes;
+
+        private Order(Builder b) {
+            id = Objects.requireNonNull(b.id, "id");
+            items = List.copyOf(b.items);                       // copy in
+            codes = b.codes.clone();
+            if (items.isEmpty()) throw new IllegalStateException("an order needs an item");   // check the copy
+        }
+        List<String> items() { return items; }                  // already immutable
+        int[] codes() { return codes.clone(); }                 // copy out: an array can always be changed
+
+        static Builder builder(String id) { return new Builder(id); }
+
+        static final class Builder {
+            private final String id;
+            private final List<String> items = new ArrayList<>();
+            private int[] codes = {};
+            private Builder(String id) { this.id = id; }
+            Builder item(String item) { items.add(item); return this; }
+            Builder codes(int... codes) { this.codes = codes; return this; }
+            Order build() { return new Order(this); }
+        }
+    }
+    record Loose(List<String> items) {}
+    record Tight(List<String> items) { Tight { items = List.copyOf(items); } }
+
+    public static void main(String[] args) {
+        int[] codes = {1, 2};
+        Order.Builder b = Order.builder("A1").item("tea").codes(codes);
+        Order order = b.build();
+        codes[0] = 99; order.codes()[1] = 99; b.item("rice");   // three attacks
+        System.out.println(order.items() + " " + Arrays.toString(order.codes()));
+
+        List<String> list = new ArrayList<>(List.of("tea"));
+        Loose loose = new Loose(list); Tight tight = new Tight(list);
+        list.add("rice");
+        System.out.println(loose + " " + tight);
+        try { Order.builder("A2").build(); } catch (IllegalStateException e) { System.out.println(e.getMessage()); }
+    }
+}
+```
+
+```
+[tea] [1, 2]
+Loose[items=[tea, rice]] Tight[items=[tea]]
+an order needs an item
+```
+
+A record is only **shallowly** immutable, as `Loose` shows. Copy first and check the copy afterwards: otherwise another thread can change the list between the check and the copy. The items themselves must be immutable too. `String` is.
+
+## A typed event bus
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+
+public class Main {
+    static final class Bus {
+        private final Map<Class<?>, List<Consumer<Object>>> handlers = new ConcurrentHashMap<>();
+
+        <E> Runnable on(Class<E> type, Consumer<? super E> handler) {
+            Consumer<Object> h = event -> handler.accept(type.cast(event));     // the only cast
+            handlers.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>()).add(h);
+            return () -> handlers.get(type).remove(h);                          // call it to unsubscribe
+        }
+        void send(Object event) {
+            List<RuntimeException> errors = new ArrayList<>();
+            handlers.forEach((type, list) -> {
+                if (!type.isInstance(event)) return;                            // also handlers for a supertype
+                for (Consumer<Object> h : list)
+                    try { h.accept(event); } catch (RuntimeException e) { errors.add(e); }
+            });
+            if (!errors.isEmpty()) {
+                RuntimeException all = new RuntimeException(errors.size() + " handler failed");
+                errors.forEach(all::addSuppressed);
+                throw all;
+            }
+        }
+    }
+    sealed interface Event permits Paid, Shipped {}
+    record Paid(int cents) implements Event {}
+    record Shipped(String city) implements Event {}
+
+    public static void main(String[] args) {
+        Bus bus = new Bus();
+        List<String> log = new ArrayList<>();
+        Runnable stop = bus.on(Paid.class, p -> log.add("paid " + p.cents()));  // p is a Paid, no cast here
+        bus.on(Event.class, e -> log.add("any"));
+        bus.send(new Paid(300));
+        stop.run();
+        bus.send(new Paid(400));
+        Collections.sort(log);
+        System.out.println(log);
+        bus.on(Shipped.class, s -> { throw new IllegalStateException(s.city()); });
+        try { bus.send(new Shipped("Goa")); } catch (RuntimeException e) { System.out.println(e.getMessage() + ": " + e.getSuppressed()[0].getMessage()); }
+    }
+}
+```
+
+```
+[any, any, paid 300]
+1 handler failed: Goa
+```
+
+- `Class<E>` as a parameter is the answer to type erasure: the type exists at run time as an object.
+- `CopyOnWriteArrayList` allows a handler to unsubscribe while the event is sent. A normal `ArrayList` would throw `ConcurrentModificationException`.
+- The bus holds its handlers. A screen that never unsubscribes is a memory leak.
+
+## Fan out with a time limit
+**Task.** Ask four price services. Wait 200 ms at most. Return what you have.
+
+```java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+public class Main {
+    record Result(String name, Integer price, String problem) {}
+
+    static CompletableFuture<Result> ask(String name, Supplier<Integer> call, Executor pool, long ms) {
+        return CompletableFuture.supplyAsync(call, pool)
+            .thenApply(p -> new Result(name, p, null))
+            .completeOnTimeout(new Result(name, null, "too slow"), ms, TimeUnit.MILLISECONDS)
+            .exceptionally(e -> new Result(name, null, (e instanceof CompletionException ? e.getCause() : e).getMessage()));
+    }
+    static int price(int ms, int value) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("stopped"); }
+        if (value < 0) throw new IllegalStateException("no price");
+        return value;
+    }
+
+    public static void main(String[] args) {
+        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        long start = System.nanoTime();
+        List<CompletableFuture<Result>> all = List.of(                 // start all of them first
+            ask("north", () -> price(20, 310), pool, 200),
+            ask("south", () -> price(5000, 100), pool, 200),
+            ask("east", () -> price(30, -1), pool, 200),
+            ask("west", () -> price(40, 290), pool, 200));
+        List<Result> results = all.stream().map(CompletableFuture::join).toList();   // then wait
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        pool.shutdownNow();                                            // the slow call still runs: interrupt it
+
+        results.forEach(System.out::println);
+        System.out.println("best: " + results.stream().filter(r -> r.price() != null).min(Comparator.comparing(Result::price)).orElseThrow().name());
+        System.out.println("in time: " + (ms < 1500));
+    }
+}
+```
+
+```
+Result[name=north, price=310, problem=null]
+Result[name=south, price=null, problem=too slow]
+Result[name=east, price=null, problem=no price]
+Result[name=west, price=290, problem=null]
+best: west
+in time: true
+```
+
+- **The classic mistake**: `supplyAsync(...)` and `join()` in the same stream pipeline. A stream handles one element at a time, so the calls run one after another. Collect the futures into a list first.
+- `completeOnTimeout` ends the waiting, **not the work**. The HTTP client needs its own timeout, or slow calls pile up.
+- Without your own executor the calls use the common pool, which the whole process shares.
+- In a server, one executor lives as long as the program. Do not create one per request.
+
+## Mistakes that cost points
+- `==` between `Integer` objects, and `a - b` in a comparator.
+- Raw types such as `new ArrayList()`. Write the generics.
+- `catch (InterruptedException e) {}`. Set the flag again, or pass it on.
+- A field that is `final` but points to a list of the caller.
+
+## Problems on LeetCode
+Solve these in Java and explain the library class that you chose.
+
+```problems
+706 | Design HashMap | design-hashmap | Easy | Show that you know HashMap inside: spread the hash, mask the index, chain, resize at 0.75.
+146 | LRU Cache | lru-cache | Medium core | LinkedHashMap with access order and removeEldestEntry, then the version by hand.
+1188 | Design Bounded Blocking Queue | design-bounded-blocking-queue | Medium core premium | ReentrantLock with two Conditions. Then explain why signal is enough here.
+588 | Design In-Memory File System | design-in-memory-file-system | Hard premium | TreeMap for sorted names, and a sealed type for file and folder.
+```
+
+```real
+Where: Price comparison, search pages and dashboards that ask several services for one answer.
+Problem: One partner answered after 8 seconds. The page used `allOf(...).join()` without a limit, so every page took 8 seconds, although four of five answers were there.
+Fix: A time limit for each call and a page that can show partial results. The HTTP client gets the same limit, so that the work ends too.
+Problem: A shared `Order` object was put into a cache. One caller sorted its list for the screen, and all other callers saw the new order.
+Fix: Copy in the constructor with `List.copyOf`. The caller that sorts now gets an exception in its first test.
+```
+
+@@lesson What does this print, and why? Java
+These questions test if you know which decisions the compiler makes and which are made at run time. Cover the output and say your answer with the reason. All outputs below come from JDK 25.
+
+## 1. null and two overloads
+```java
+public class Main {
+    static String f(Object o) { return "Object"; }
+    static String f(String s) { return "String"; }
+    static String f(Object first, Object... more) { return "many"; }
+
+    public static void main(String[] args) {
+        Object text = "tea";
+        System.out.println(f(null) + " " + f(text) + " " + f(1) + " " + f(text, 1));
+    }
+}
+```
+
+```
+String Object Object many
+```
+
+**Why.** The compiler takes the **most specific** overload that fits: `String` is more specific than `Object`. For `text` it sees only the declared type `Object`. Varargs come last. With another overload `f(Integer)` or `f(Object...)`, the call `f(null)` would not compile: `null` also fits there, and neither is more specific.
+
+**Correct.** Do not overload with types that are related. Give the methods different names.
+
+## 2. An equals that nobody calls
+```java
+import java.util.*;
+
+public class Main {
+    static class Point {
+        final int x;
+        Point(int x) { this.x = x; }
+        public boolean equals(Point other) { return other != null && x == other.x; }
+        @Override public int hashCode() { return x; }
+    }
+    public static void main(String[] args) {
+        Point a = new Point(1), b = new Point(1);
+        Object c = b;
+        System.out.println(a.equals(b) + " " + a.equals(c) + " " + List.of(a).contains(b));
+    }
+}
+```
+
+```
+true false false
+```
+
+**Why.** `equals(Point)` is an **overload**, not an override. The compiler uses it only when both sides are declared as `Point`. Collections call `equals(Object)`.
+
+**Correct.** Always write `@Override`. Then the compiler reports the mistake. Or use a record.
+
+## 3. A Set of Short that never shrinks
+```java
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        Set<Short> set = new HashSet<>();
+        for (short i = 0; i < 100; i++) {
+            set.add(i);
+            set.remove(i - 1);
+        }
+        List<Integer> list = new ArrayList<>(List.of(3, 2, 1));
+        list.remove(1);
+        list.remove(Integer.valueOf(1));
+        System.out.println(set.size() + " " + list);
+    }
+}
+```
+
+```
+100 [3]
+```
+
+**Why.** `i - 1` is an `int`, so it is boxed to an `Integer`. An `Integer` never equals a `Short`. `remove(Object)` accepts everything, so the compiler is silent. For the list, `remove(int)` takes an **index** and `remove(Object)` a value.
+
+**Correct.** `set.remove((short) (i - 1))`. And use `int` unless millions of values must be small.
+
+## 4. The type of a conditional
+```java
+public class Main {
+    public static void main(String[] args) {
+        Object a = true ? 1 : 2.0;
+        char x = 'X';
+        int i = 0;
+        System.out.println(a + " " + (true ? x : 0) + " " + (true ? x : i));
+        Integer none = null;
+        try {
+            Integer b = false ? 1 : none;
+            System.out.println(b);
+        } catch (NullPointerException e) { System.out.println("NullPointerException"); }
+    }
+}
+```
+
+```
+1.0 X 88
+NullPointerException
+```
+
+**Why.** `? :` has **one** type for both sides. `int` and `double` become `double`. The constant `0` fits into a `char`, so the result is a `char`. The variable `i` does not, so the result is an `int`: 88. `int` and `Integer` become `int`, so `none` is unboxed.
+
+**Correct.** Use the same type on both sides, or an `if`.
+
+## 5. Fields and static methods have no polymorphism
+```java
+public class Main {
+    static class Base {
+        String name = "base";
+        static String kind() { return "Base"; }
+        String show() { return name; }
+    }
+    static class Child extends Base {
+        String name = "child";
+        static String kind() { return "Child"; }
+        String own() { return name + "/" + super.name; }
+    }
+    public static void main(String[] args) {
+        Child c = new Child();
+        Base b = c;
+        System.out.println(b.name + " " + ((Child) b).name + " " + c.show() + " " + c.own());
+        System.out.println(Base.kind() + " " + Child.kind());
+    }
+}
+```
+
+```
+base child base child/base
+Base Child
+```
+
+**Why.** Only instance methods are chosen by the real object. A field is chosen by the **declared** type, and `Child` has two fields called `name`. `show()` is compiled in `Base` and reads the field of `Base`.
+
+**Correct.** Private fields and one getter that can be overridden. Never repeat a field name.
+
+## 6. An object made too early
+```java
+public class Main {
+    static class Config {
+        static final Config INSTANCE = new Config();
+        static int base = 100;
+        static final int LIMIT = 7;
+        final int value = base + LIMIT;
+    }
+    public static void main(String[] args) {
+        System.out.println(Config.INSTANCE.value + " " + new Config().value);
+    }
+}
+```
+
+```
+7 107
+```
+
+**Why.** Static fields are initialised from top to bottom. When `INSTANCE` is built, `base` is still 0. `LIMIT` is a compile-time constant, so its 7 is written directly into the code.
+
+**Correct.** Put the instance last, or make `base` a constant. An enum with one value avoids the question.
+
+## 7. The constructor that calls down
+```java
+public class Main {
+    static class Base {
+        Base() { init(); }
+        void init() {}
+    }
+    static class Child extends Base {
+        String a = "set by the field";
+        String b;
+        @Override void init() { a = "set by init"; b = "set by init"; }
+    }
+    public static void main(String[] args) {
+        Child c = new Child();
+        System.out.println(c.a + " | " + c.b);
+    }
+}
+```
+
+```
+set by the field | set by init
+```
+
+**Why.** The order is: constructor of `Base`, then the field initialisers of `Child`, then the body of the constructor of `Child`. `init()` runs before `a = "set by the field"`, and that line overwrites it. `b` has no initialiser, so it keeps its value.
+
+**Correct.** A constructor calls only `private`, `static` or `final` methods.
+
+## 8. Compound assignment casts silently
+```java
+public class Main {
+    public static void main(String[] args) {
+        short s = 1;
+        s += 70_000;
+        byte b = -1;
+        b >>>= 1;
+        int j = 5;
+        j = j++ + ++j;
+        System.out.println(s + " " + b + " " + j);
+    }
+}
+```
+
+```
+4465 -1 12
+```
+
+**Why.** `s += x` means `s = (short) (s + x)`, so high bits are cut without a word. For `b`, -1 becomes an `int` with 32 ones, shifts to 31 ones, and the cast keeps the lowest eight: -1 again. `j++` gives 5 and makes `j` 6, `++j` gives 7, and 5 + 7 = 12. In Java this order is defined. In C it is undefined.
+
+**Correct.** `Math.toIntExact` and `Math.addExact` for numbers from outside, and one change per line.
+
+## 9. A product that is too large
+```java
+public class Main {
+    public static void main(String[] args) {
+        long micros = 24 * 60 * 60 * 1000 * 1000;
+        System.out.println(micros + " " + 24L * 60 * 60 * 1000 * 1000);
+        System.out.println(Math.abs(Integer.MIN_VALUE) + " " + (-7 / 2) + " " + (-7 % 2) + " " + Math.floorMod(-7, 2));
+    }
+}
+```
+
+```
+500654080 86400000000
+-2147483648 -3 -1 1
+```
+
+**Why.** The right side is calculated completely with `int` and overflows. Only the result becomes a `long`. And `+2147483648` does not exist as an `int`, so `abs` returns a negative number.
+
+**Correct.** Start with a `long`: `24L * ...`. For a bucket, use `Math.floorMod(hash, n)` and not `Math.abs(hash) % n`.
+
+## 10. A lazy stream
+```java
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List<String> list = new ArrayList<>(List.of("a", "b"));
+        var stream = list.stream();
+        list.add("c");
+        System.out.println(stream.toList());
+
+        System.out.println(List.of(1, 2, 3).stream().peek(x -> System.out.print("peek ")).count());
+        System.out.println(List.of(1, 2, 3).stream().peek(x -> System.out.print("peek ")).filter(x -> x > 1).count());
+    }
+}
+```
+
+```
+[a, b, c]
+3
+peek peek peek 2
+```
+
+**Why.** A stream of an `ArrayList` looks at the list only when the terminal operation starts. And since Java 9, `count()` may take the size directly, if no step can change the number of elements. Then `peek` never runs.
+
+**Correct.** No side effects in `peek`. Do not change the source after you called `stream()`.
+
+## 11. asList and arrays
+```java
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        int[] numbers = {1, 2, 3};
+        String[] names = {"b", "a"};
+        List<String> view = Arrays.asList(names);
+        Collections.sort(view);
+        view.set(1, "z");
+        System.out.println(Arrays.asList(numbers).size() + " " + Arrays.toString(names));
+        try { view.add("c"); } catch (UnsupportedOperationException e) { System.out.println("cannot grow"); }
+        System.out.println("a,b,,".split(",").length + " " + ",a".split(",").length + " " + "a,b,,".split(",", -1).length);
+    }
+}
+```
+
+```
+1 [a, z]
+cannot grow
+2 2 4
+```
+
+**Why.** `Arrays.asList(int[])` makes a list with **one** element, the array, because generics do not work with `int`. For objects it is a view: writing goes through to the array, and the size is fixed. `split` drops empty strings at the end, but not at the start.
+
+**Correct.** `Arrays.stream(numbers).boxed().toList()`, `new ArrayList<>(List.of(names))`, and `split(",", -1)` for data files.
+
+## 12. Equal, but not the same
+```java
+import java.math.BigDecimal;
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        BigDecimal a = new BigDecimal("2.0"), b = new BigDecimal("2.00");
+        System.out.println(a.equals(b) + " " + (a.compareTo(b) == 0));
+        System.out.println(new HashSet<>(List.of(a, b)).size() + " " + new TreeSet<>(List.of(a, b)).size());
+        System.out.println(new BigDecimal(0.1).equals(BigDecimal.valueOf(0.1)));
+        Double nan = Double.NaN;
+        System.out.println((Double.NaN == Double.NaN) + " " + nan.equals(Double.NaN) + " " + (0.0 == -0.0) + " " + Double.valueOf(0.0).equals(-0.0));
+    }
+}
+```
+
+```
+false true
+2 1
+false
+false true true false
+```
+
+**Why.** `equals` of `BigDecimal` also compares the number of decimals. `HashSet` uses `equals`, `TreeSet` uses `compareTo`, so they disagree. For `Double`, `equals` is made for use as a key: `NaN` equals itself, and 0.0 is not -0.0.
+
+**Correct.** Compare amounts with `compareTo`, store them with a fixed number of decimals, and build them from a string.
+
+## How to answer
+1. Say who decides: the compiler (overloads, fields, types of expressions) or the running program (overridden methods).
+2. Name the rule, then the output.
+3. End with the version that nobody can misread.
+
+```real
+Where: Reviews of pull requests, and incident reports. Number 9 and number 2 are the ones that reach production most easily, because small test data does not show them.
+Problem: A cache lived for `30 * 24 * 60 * 60 * 1000` milliseconds. The product overflowed to a negative number, so every entry was already expired. The database had full load, and the cache was always empty.
+Fix: `Duration.ofDays(30)` instead of a product. Static analysis such as Error Prone reports the overflow of constants at build time.
+```
+
 @@quiz
 ? What does `javac` produce?
 - Machine code for the current CPU
@@ -3883,6 +4655,43 @@ A weak answer: `partners.parallelStream()`, which uses the common pool with one 
 - 50
 - 200
 ! Little's law: 200 x 0.05 = 10. The pool needs some reserve on top.
+? In your own `HashMap`, why is the table length a power of two?
+- Prime numbers are not allowed in Java
++ The bucket is a cheap `hash & (length - 1)`, and an entry has only two possible places after doubling
+- It makes collisions impossible
+- The garbage collector needs it
+! The mask replaces a division. The price is that only the low bits count, so the hash is spread first.
+? `static String f(Object o)` and `static String f(String s)` exist. Which one does `f(null)` call?
+- `f(Object)`
++ `f(String)`
+- It does not compile
+- It throws a `NullPointerException`
+! The compiler takes the most specific version that fits. With a third version `f(Integer)`, it would not compile.
+? A class has `public boolean equals(Point other)` and no other `equals`. What does `list.contains(p)` use?
+- `equals(Point)`
++ `equals(Object)`, which compares references
+- `hashCode` only
+- `compareTo`
+! `equals(Point)` is an overload. Collections call `equals(Object)`. `@Override` would have shown the mistake.
+? `urls.stream().map(u -> supplyAsync(() -> get(u))).map(CompletableFuture::join).toList()`. What is wrong?
+- `join` throws checked exceptions
+- The order of the results is lost
++ The calls run one after another
+- Nothing
+! A stream takes one element through all steps before the next. Collect the futures into a list first, then join them.
+? What does `completeOnTimeout` do with the running task?
+- It interrupts the thread
+- It starts the task again
++ Nothing: only the future gets a value
+- It removes the thread from the pool
+! The work goes on. Give the HTTP client or the query its own time limit.
+? `record Team(List<String> names) {}` gets an `ArrayList` that the caller changes later. What does the record show?
+- The old names
++ The new names
+- An `UnsupportedOperationException` at the change
+- It does not compile
+! A record is only shallowly immutable. Copy in the compact constructor: `names = List.copyOf(names);`
+
 @@qa
 ? {0-1*} What is the difference between JDK, JRE and JVM?
 ! The JVM loads bytecode and runs it. The JRE is the JVM plus the standard library. The JDK adds the tools for developers, such as `javac`, `jcmd` and `javap`.
@@ -4102,6 +4911,46 @@ I use JSON with fixed classes. Where I cannot remove it, I set a filter with an 
 ! The newest LTS, which is Java 25 today. It has virtual threads without the `synchronized` problem, final scoped values, generational ZGC, and the AOT cache with profiles.
 
 I check that the framework and the drivers support it. For an old service, each step up usually gives less memory and shorter pauses without a change in the code.
+? {1-2} Write a `HashMap`. What do you say before you start?
+! I fix the rules first: null keys or not, a table with a power of two, chains as linked lists, load factor 0.75, not safe for threads. Then I write `find`, because `get`, `put` and `remove` all need the same search.
+
+The three details that count: spread the hash, keep the hash in the node so that a resize does not call `hashCode` again, and remember `next` before moving a node.
+? {1-2} How does the compiler choose between overloaded methods?
+! At compile time, from the declared types. First without boxing and varargs, then with boxing, then with varargs. In each round the most specific version wins, and if there is none, it does not compile.
+
+Overriding is different: the real object decides at run time. So `equals(Point)` next to `equals(Object)` is a trap, and `@Override` protects against it.
+? {1-2} Why should a constructor not call a method that can be overridden?
+! The method of the subclass runs before the fields of the subclass are initialised. It sees null and 0, and values that it sets may be overwritten by the field initialisers afterwards.
+
+I make such methods `private` or `final`, or use a static factory that first builds the object and then calls `init`.
+? {1-2} How do you make a class immutable if it has a list and an array?
+! A final class with private final fields. I copy the list with `List.copyOf` and the array with `clone` when they come in, and I check the copies. The array is copied again when it goes out.
+
+The elements must be immutable too. A record saves the typing, but not the copies.
+? {1-2} What are the four parts of a `Collector`?
+! The supplier makes an empty container, the accumulator adds one element, the combiner joins two containers, and the finisher turns the container into the result.
+
+The combiner is used only in parallel streams, so a wrong one stays hidden until somebody writes `parallelStream`. I test a collector of my own both ways.
+? {1-2} `long ms = 30 * 24 * 60 * 60 * 1000` is negative. Why?
+! All factors are `int`, so the product is an `int` and overflows. The change to `long` comes after that.
+
+I write `30L * ...`, or better `Duration.ofDays(30).toMillis()`. For values from users I use `Math.multiplyExact`, which throws.
+? {1-2} Why can `HashSet` and `TreeSet` disagree about duplicates?
+! `HashSet` uses `hashCode` and `equals`, `TreeSet` uses `compareTo`. For `BigDecimal`, 2.0 and 2.00 are not equal but compare as 0. So the first set has two elements and the second has one.
+
+In my own classes I keep `compareTo` consistent with `equals`, or I write in the documentation that it is not.
+? {2-3} Call five services at once and return what is there after 200 ms.
+! One `CompletableFuture` per call on my own executor, or on virtual threads. Each gets `completeOnTimeout` with a value that means "missing", and `exceptionally` for errors. I start all of them, keep them in a list, and only then join.
+
+The time limit of the future does not stop the call. So the HTTP client has the same limit, and I count the missing answers in a metric.
+? {2-3} How do you keep a map from a type to its handlers type-safe?
+! The key is a `Class<E>`, and the method is `<E> void on(Class<E> type, Consumer<? super E> handler)`. Inside, the value type is not known to the compiler, so there is one cast, `type.cast(event)`, in one place.
+
+The caller never casts. The limit: `Class<List<String>>` does not exist because of erasure. For that I need a type token, as Jackson's `TypeReference` does.
+? {2-3} Your fail-fast iterator works in tests. Does it protect against other threads?
+! No. The change counter is a normal field, so another thread may not see it, and the check and the read are two steps. It finds mistakes inside one thread, such as removing in a for-each loop.
+
+For several threads I use a `ConcurrentHashMap`, whose iterators never throw but may miss new entries, or I copy the data under a lock.
 
 @@sources
 - Java SE support roadmap, Oracle | https://www.oracle.com/java/technologies/java-se-support-roadmap.html
@@ -4152,3 +5001,5 @@ I check that the framework and the drivers support it. For an old service, each 
 - Core Java interview questions, Let's Code | https://lets-code.co.in/articles/corejavainterviewquestions
 - Java interview handbook, freeCodeCamp | https://www.freecodecamp.org/news/java-interview-prep-handbook/
 - Advanced Java interview questions, Apna | https://apna.co/career-central/advanced-java-interview-questions-2026/
+- Interview questions: DigitalOcean, tricky Java | https://www.digitalocean.com/community/tutorials/java-tricky-interview-questions
+- Interview questions: Java core with overloads and dispatch | https://nitinkc.github.io/microservices-interview/interview/13-java-core-anti-cheat/
