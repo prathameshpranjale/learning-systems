@@ -1,0 +1,416 @@
+(function () {
+  const T = window.TOPICS, KEY = 'interview-prep', $ = (s, r) => (r || document).querySelector(s), main = $('#main'), nav = $('#nav');
+  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, tests: [] }, load());
+  let timer = null, keys = null, level = 'all', hot = false, started = false;
+  const calm = !window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+  const ring = p => `<svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15"/><circle class="v" cx="18" cy="18" r="15" pathLength="100" style="stroke-dashoffset:${100 - p}"${p ? '' : ' opacity="0"'}/></svg>`;
+  const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M8 10h9a4 4 0 0 1 0 8h-2a3 3 0 0 0 0 6h9"/><circle cx="8" cy="10" r="3"/><circle class="e" cx="24" cy="24" r="3"/></svg>';
+  function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked: progress lasts until the tab closes */ } }
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const readCount = t => t.lessons.filter((_, i) => S.read[t.id + '/' + i]).length;
+  const pool = ts => ts.flatMap(t => t.quiz.map((q, i) => Object.assign({ key: t.id + '/' + i, topic: t }, q)));
+  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+
+  const PLAN = [
+    ['Week 1: how computers talk', ['networks', 'dns', 'tcp-udp', 'http-https']],
+    ['Week 2: daily tools', ['linux', 'sql']],
+    ['Week 3: building services', ['api-design', 'microservices', 'system-design']],
+    ['Week 4: AI engineering', ['llm-rag', 'llm-architecture', 'ai-tools']],
+    ['Week 5: design and practice aloud', ['lld-patterns', 'case-studies']],
+    ['Weeks 6 to 9: system design from the lowest level', ['cpu-memory', 'concurrency', 'containers', 'storage-engines', 'caching', 'distributed-systems']],
+    ['Weeks 10 and 11: inside the languages', ['python', 'java', 'c-cpp']]
+  ].map(([name, ids]) => [name, ids.map(id => T.find(t => t.id === id)).filter(Boolean)]).filter(p => p[1].length);
+  const ORDER = PLAN.flatMap(p => p[1]);
+  // Short names for the menu and the drawing on the home page. Page titles stay complete.
+  const SHORT = { networks: 'Networks', linux: 'Linux', sql: 'SQL and databases', 'system-design': 'System design', 'llm-rag': 'LLMs and RAG', 'llm-architecture': 'LLM architecture', 'ai-tools': 'AI tools and agents', 'lld-patterns': 'Low-level design', 'case-studies': 'Case studies', 'api-design': 'API design', 'cpu-memory': 'CPU and memory', concurrency: 'Concurrency', containers: 'Docker', 'http-https': 'HTTP and TLS', 'storage-engines': 'Storage engines', caching: 'Caching', 'distributed-systems': 'Distributed systems', python: 'Python', java: 'Java and the JVM', 'c-cpp': 'C and C++' };
+  const short = t => SHORT[t.id] || t.title;
+  // Seven areas. Each has one colour (data-zone in style.css) that follows its topics through the menu, the lessons and the quiz.
+  // The home page draws them as one system: a request comes in on the left and ends on a disk.
+  const MAP = [
+    ['whole', 'Design the whole system', ['system-design', 'distributed-systems', 'case-studies']],
+    ['net', 'A request travels', ['networks', 'dns', 'tcp-udp', 'http-https']],
+    ['svc', 'Services answer', ['api-design', 'microservices', 'caching']],
+    ['data', 'Data is kept', ['sql', 'storage-engines']],
+    ['code', 'Your code runs', ['python', 'java', 'c-cpp', 'lld-patterns']],
+    ['host', 'On a machine', ['linux', 'containers', 'concurrency', 'cpu-memory']],
+    ['ai', 'With a model', ['llm-architecture', 'llm-rag', 'ai-tools']]
+  ];
+  const zone = t => (MAP.find(m => m[2].includes(t.id)) || ['whole'])[0];
+  const pct = t => Math.round(readCount(t) / t.lessons.length * 100);
+  const minutes = (t, left) => t.lessons.reduce((n, l, i) => n + (left && S.read[t.id + '/' + i] ? 0 : l.minutes), 0);
+  const hours = m => m < 60 ? m + ' min' : plural(Math.round(m / 60), 'hour');
+
+  // The menu is built once and then only updated, so that its rings and marks can move smoothly
+  function buildNav() {
+    const item = (h, k, i, l, z) => `<a class="item" href="${h}" data-k="${k}"${z ? ` data-zone="${z}"` : ''}>${ic(i)}<span>${l}</span><span class="n"></span></a>`;
+    nav.innerHTML = `<a class="brand" href="#/">${LOGO}<span>Learning Systems</span></a><div class="menu">` + item('#/', '', 'house', 'Home') +
+      PLAN.map(([name, ts]) => { const [wk, about] = name.split(': '); return `<details class="wk"><summary>${ic('chevron-right')}<span><b>${cap(about)}</b><small>${wk}</small></span><span class="n"></span></summary><div>${ts.map(t => item('#/t/' + t.id, t.id, t.id, esc(short(t)), zone(t))).join('')}</div></details>`; }).join('') +
+      '<h2>Practice</h2>' + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
+  }
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  function drawNav(cur) {
+    if (!nav.firstChild) buildNav();
+    const n0 = nextUp(), open = T.some(t => t.id === cur) ? cur : cur === '' && n0 ? n0[0].id : null;
+    nav.querySelectorAll('.item').forEach(a => {
+      const k = a.dataset.k, t = T.find(x => x.id === k), n = $('.n', a);
+      k === cur ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+      if (t) {
+        const p = pct(t), v = $('.v', n); a.classList.toggle('full', p === 100);
+        if (!v) n.innerHTML = ring(p) + ic('check') + '<span class="sr"></span>'; else { v.style.strokeDashoffset = 100 - p; p ? v.removeAttribute('opacity') : v.setAttribute('opacity', 0); }
+        $('.sr', n).textContent = `${readCount(t)} of ${t.lessons.length} lessons read`; a.title = $('.sr', n).textContent;
+      } else n.textContent = k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
+    });
+    nav.querySelectorAll('.wk').forEach((d, i) => {
+      const ts = PLAN[i][1], n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0);
+      $('summary .n', d).textContent = Math.floor(n / m * 100) + '%'; if (ts.some(t => t.id === open)) d.open = true;
+    });
+    const on = $('.item[aria-current]', nav), box = $('.menu', nav);
+    if (on) { const a = on.getBoundingClientRect(), b = box.getBoundingClientRect(); if (a.top < b.top || a.bottom > b.bottom) box.scrollTop += a.top - b.top - b.height / 2; }
+  }
+  // The first lesson that is not read yet, in the order of the plan
+  function nextUp() { for (const t of ORDER) { const i = order(t).find(i => !S.read[t.id + '/' + i]); if (i !== undefined) return [t, i]; } return null; }
+
+  // The bar at the top: where you are, search, theme
+  function setTop(t, leaf, title) {
+    $('#crumbs').innerHTML = (t ? `<a href="#/t/${t.id}">${ic(t.id)}<span>${esc(short(t))}</span></a>` : '') + (leaf ? (t ? ic('chevron-right') : '') + `<span>${esc(leaf)}</span>` : '');
+    document.body.dataset.zone = t ? zone(t) : 'whole';
+    document.title = (title ? title + ' | ' : '') + 'Learning Systems';
+  }
+
+  function home() {
+    const next = nextUp(), all = ORDER.reduce((n, t) => n + minutes(t), 0), left = ORDER.reduce((n, t) => n + minutes(t, true), 0);
+    const total = ORDER.reduce((n, t) => n + t.lessons.length, 0), read = ORDER.reduce((n, t) => n + readCount(t), 0), last = S.tests[S.tests.length - 1], wrong = Object.keys(S.wrong).length;
+    const row = id => { const t = T.find(x => x.id === id); if (!t) return ''; const p = pct(t), now = next && next[0] === t; return `<a class="node${p === 100 ? ' full' : ''}${now ? ' now' : ''}" href="#/t/${t.id}">${ic(t.id)}<span>${esc(short(t))}${now ? `<small>${read ? 'You are here' : 'Start here'}</small>` : ''}</span><em>${p === 100 ? ic('check') : readCount(t) + '/' + t.lessons.length}</em></a>`; };
+    main.innerHTML = `<section class="stage"><div class="intro"><div><h1>Learn how systems work</h1><p>From the first packet on the wire to a design you can defend in an interview. Read a lesson, take the quiz, explain it aloud.</p>
+      ${next ? `<a class="cta" data-zone="${zone(next[0])}" href="#/t/${next[0].id}/${next[1]}"><span class="tile">${ic(next[0].id)}</span><span><small>${read ? 'Continue with' : 'Start with'} ${esc(short(next[0]))}</small><b>${esc(next[0].lessons[next[1]].title)}</b></span><span class="go">${ic('arrow-right')}</span></a>` : `<a class="cta" href="#/test"><span class="tile">${ic('graduation-cap')}</span><span><small>You have read every lesson</small><b>Take a mock test</b></span><span class="go">${ic('arrow-right')}</span></a>`}</div>
+      <div class="total">${ring(read / total * 100)}<p><b>${read && read < total / 100 ? '<1' : Math.floor(read / total * 100)}%</b><span>${read} of ${total} lessons</span></p><p class="left">${left ? `About ${hours(left)} of reading ${read ? 'left' : 'in all'}` : 'All lessons read'}</p></div></div>
+      <div class="map" role="group" aria-label="All topics as one system">${MAP.map(([k, l, ids]) => { const ts = ids.map(id => T.find(x => x.id === id)).filter(Boolean), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0); return `<section class="zone z-${k}" data-zone="${k}"><h2>${l}<span>${Math.floor(n / m * 100)}%</span></h2><div>${ids.map(row).join('')}</div><i class="meter"><i style="width:${n / m * 100}%"></i></i></section>`; }).join('')}</div></section>
+      <h2 class="big">Your plan</h2><p class="lead">${left === all ? 'An hour a day covers everything in eleven weeks.' : left ? 'Go in this order. Each week builds on the one before.' : 'You finished the whole plan.'}</p><ol class="plan">` +
+      PLAN.map(([name, ts]) => {
+        const [wk, about] = name.split(': '), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0), rest = ts.reduce((a, t) => a + minutes(t, true), 0), now = next && ts.includes(next[0]);
+        return `<li class="${n === m ? 'full' : now ? 'now' : ''}"><i class="dot">${n === m ? ic('check') : ''}</i><div class="wk1"><small>${wk}</small><h3>${cap(about)}</h3></div><p class="chips">${ts.map(t => { const q = S.quiz[t.id]; return `<a class="chip" data-zone="${zone(t)}" href="#/t/${t.id}">${ic(t.id)}${esc(short(t))}${q ? `<small>quiz ${q.best}/${q.total}</small>` : ''}</a>`; }).join('')}</p><p class="wr"><b>${rest ? hours(rest) + (n ? ' left' : '') : 'All read'}</b><span>${n} of ${m} lessons</span></p></li>`;
+      }).join('') + `</ol><h2 class="big">Practice</h2><div class="trio">
+      <a class="pcard" data-zone="data" href="#/lab/0"><span class="tile">${ic('table')}</span><b>SQL lab</b><span>Write real queries against a small shop database in your browser.</span><em>${Object.keys(S.sql).length} of ${LAB.tasks.length} tasks solved</em></a>
+      <a class="pcard" data-zone="svc" href="#/test"><span class="tile">${ic('timer')}</span><b>Mock test</b><span>Mixed questions, one minute each, answers at the end.</span><em>${last ? `Last result: ${last.score} of ${last.total} on ${esc(last.date)}` : 'Not taken yet'}</em></a>
+      <a class="pcard" data-zone="ai" href="#/mistakes"><span class="tile">${ic('rotate-ccw')}</span><b>My mistakes</b><span>Questions you got wrong, until you answer them correctly.</span><em>${wrong ? plural(wrong, 'question') + ' to review' : 'Nothing to review'}</em></a></div>`;
+  }
+
+  const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
+  const head = (t, tab) => `<header class="mini"><span class="tile">${ic(t.id)}</span><h1 class="small">${esc(t.title)}</h1></header>${tabs(t, tab)}`;
+
+  function realWorld(t) {
+    const cards = t.lessons.map((l, i) => { const d = document.createElement('div'); d.innerHTML = l.html; return [l, i, [...d.querySelectorAll('.real')].map(x => { x.querySelector('h3').remove(); return x.outerHTML; }).join('')]; }).filter(c => c[2]);
+    main.innerHTML = head(t, 'Real world') + '<p class="lead">Use these when an interviewer asks “where have you seen this?” or “what can go wrong?”.</p>' +
+      (cards.map(([l, i, h]) => `<section class="story"><h2><a href="#/t/${t.id}/${i}">${esc(l.title)}${ic('arrow-right')}</a></h2>${h}</section>`).join('') || '<p>No examples yet.</p>');
+    stories();
+  }
+
+  // Reading order: the mock interview comes last, whatever its position in the file (progress is saved by file position)
+  const isMock = l => l.title.startsWith('Mock interview');
+  const order = t => t.lessons.map((l, i) => i).sort((a, b) => isMock(t.lessons[a]) - isMock(t.lessons[b]) || a - b);
+
+  function topic(t) {
+    const o = order(t), next = o.find(i => !S.read[t.id + '/' + i]), n = readCount(t), q = S.quiz[t.id];
+    main.innerHTML = `<header class="hero">${ic(t.id)}<div><span class="tile">${ic(t.id)}</span><h1>${esc(t.title)}</h1><p>${esc(t.summary)}</p>
+      ${next === undefined ? `<a class="btn primary" href="#/t/${t.id}/quiz">Take the quiz${ic('arrow-right')}</a>` : `<a class="btn primary" href="#/t/${t.id}/${next}">${n ? 'Continue' : 'Start'} with lesson ${o.indexOf(next) + 1}${ic('arrow-right')}</a>`}</div>
+      <dl><div><dt>Read</dt><dd>${n}<small> of ${t.lessons.length}</small></dd></div><div><dt>${n ? 'Time left' : 'Time'}</dt><dd>${next === undefined ? '0 min' : hours(minutes(t, true))}</dd></div><div><dt>Best quiz</dt><dd>${q ? `${q.best}<small> of ${q.total}</small>` : '<small>Not taken</small>'}</dd></div></dl><i class="meter"><i style="width:${pct(t)}%"></i></i></header>${tabs(t, 'Lessons')}<ol class="rows num">` + o.map((i, at) => { const l = t.lessons[i], r = S.read[t.id + '/' + i]; return `<li><a href="#/t/${t.id}/${i}"${i === next ? ' class="next"' : r ? ' class="done"' : ''}><span class="no">${r ? ic('check') + '<span class="sr">Read</span>' : at + 1}</span><span class="t">${esc(l.title)}</span><span class="r">${i === next ? `<b>${n ? 'Next' : 'Start here'}</b>` : ''}${l.minutes} min</span></a></li>`; }).join('') + '</ol>';
+  }
+
+  function lesson(t, i) {
+    const l = t.lessons[i], k = t.id + '/' + i, o = order(t), at = o.indexOf(i), nx = o[at + 1], pv = o[at - 1], end = nx === undefined;
+    const side = (h, c, a, b) => `<a class="${c}" href="${h}"${c === 'fwd' ? ' id="next"' : ''}>${c === 'fwd' ? '' : ic('arrow-left')}<span><small>${a}</small><b>${esc(b)}</b></span>${c === 'fwd' ? ic('arrow-right') : ''}</a>`;
+    main.innerHTML = `<article class="read"><header class="lh"><h1>${esc(l.title)}</h1><div class="meta"><span>${ic('book-open')}Lesson ${at + 1} of ${t.lessons.length}</span><span>${ic('clock')}${l.minutes} min</span><span class="isread">${ic('circle-check')}Read</span></div></header>${l.html}<div class="foot"><button type="button" id="mark"></button><div class="steps">${pv === undefined ? side('#/t/' + t.id, 'back', 'All lessons', short(t)) : side(`#/t/${t.id}/${pv}`, 'back', 'Previous', t.lessons[pv].title)}${end ? side(`#/t/${t.id}/quiz`, 'fwd', 'Finished? Test yourself', 'Take the quiz') : side(`#/t/${t.id}/${nx}`, 'fwd', 'Next', t.lessons[nx].title)}</div></div></article>`;
+    const b = $('#mark'), lab = () => { const r = !!S.read[k]; b.innerHTML = ic(r ? 'circle-check' : 'check') + (r ? 'Read. Mark as unread' : 'Mark as read'); b.classList.toggle('on', r); $('.isread').hidden = !r; };
+    VIZ.mount(main);
+    if (isMock(l)) hideAnswers();
+    langTabs(); contents(); stories(); tools();
+    lab();
+    b.onclick = () => { S.read[k] ? delete S.read[k] : S.read[k] = 1; save(); lab(); drawNav(t.id); };
+    $('#next').onclick = () => { S.read[k] = 1; save(); };
+  }
+
+  // In the real world: give each row its kind, so that a problem and its solution look different
+  function stories() { main.querySelectorAll('.real dt').forEach(d => { const x = d.textContent; d.dataset.k = /^Challenge/.test(x) ? 'bad' : /^How/.test(x) ? 'good' : 'at'; }); }
+
+  // Copy button on code, full size button on wide diagrams
+  const later = f => setTimeout(f, 0);
+  function tools() {
+    main.querySelectorAll('.read .code').forEach(c => {
+      const b = document.createElement('button'), pre = $('pre', c); b.type = 'button'; b.className = 'copy'; b.setAttribute('aria-label', 'Copy code'); b.innerHTML = ic('copy');
+      b.onclick = async () => {
+        let ok = true; try { await navigator.clipboard.writeText(pre.textContent); } catch (e) { const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); ok = document.execCommand && document.execCommand('copy'); }
+        b.innerHTML = ic(ok ? 'check' : 'x'); b.classList.add('ok'); b.setAttribute('aria-label', ok ? 'Copied' : 'Could not copy'); setTimeout(() => { b.innerHTML = ic('copy'); b.classList.remove('ok'); b.setAttribute('aria-label', 'Copy code'); }, 1600);
+      };
+      c.append(b);
+    });
+    main.querySelectorAll('.read .diagram').forEach(d => {
+      const svg = $('svg', d); if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
+      const w = document.createElement('div'), b = document.createElement('button'); w.className = 'dg'; d.before(w); w.append(d, b);
+      b.type = 'button'; b.className = 'grow'; b.innerHTML = ic('maximize-2') + '<span>Full size</span>'; b.setAttribute('aria-label', 'Show this diagram in full size');
+      later(() => w.classList.toggle('wide', d.scrollWidth > d.clientWidth + 2));
+      b.onclick = () => { const box = $('#big'); box.innerHTML = `<button type="button" class="icon" aria-label="Close">${ic('x')}</button><div class="diagram">${svg.outerHTML}</div>`; const s = $('.diagram svg', box); s.removeAttribute('style'); s.style.setProperty('--w', svg.viewBox.baseVal.width); $('button', box).onclick = () => box.close(); box.showModal(); };
+    });
+  }
+
+  // Code in several languages: one tab per language. The chosen language is used in every lesson.
+  let ids = 0;
+  function langTabs() {
+    const groups = [...main.querySelectorAll('.langs')].map(g => {
+      const panels = [...g.children], bar = document.createElement('div'), tabs = panels.map(p => {
+        const b = document.createElement('button'), id = 'code' + ids++;
+        b.type = 'button'; b.textContent = p.dataset.lang; b.id = id + 't'; p.id = id;
+        b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', id); p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', b.id);
+        return b;
+      });
+      const show = lang => { const n = Math.max(0, panels.findIndex(p => p.dataset.lang === lang)); panels.forEach((p, i) => { p.hidden = i !== n; tabs[i].setAttribute('aria-selected', i === n); tabs[i].tabIndex = i === n ? 0 : -1; }); };
+      const pick = b => { const y = b.getBoundingClientRect().top; S.lang = b.textContent; save(); groups.forEach(f => f(S.lang)); b.focus({ preventScroll: true }); window.scrollBy(0, b.getBoundingClientRect().top - y); };
+      tabs.forEach((b, i) => {
+        b.onclick = () => pick(b);
+        b.onkeydown = e => { const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key]; if (n !== undefined) { e.preventDefault(); pick(tabs[(n + tabs.length) % tabs.length]); } };
+      });
+      bar.className = 'langbar'; bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', 'Programming language'); bar.append(...tabs);
+      g.prepend(bar); g.classList.add('on'); show(S.lang);
+      return show;
+    });
+  }
+
+  // "On this page". Buttons, not links, because location.hash is the router.
+  function contents() {
+    const hs = [...main.querySelectorAll('.read > h2')]; if (hs.length < 4) return;
+    const box = document.createElement('nav'); box.className = 'toc'; box.setAttribute('aria-label', 'On this page');
+    box.innerHTML = `<details${matchMedia('(min-width:1400px)').matches ? ' open' : ''}><summary>On this page</summary><ol>${hs.map(h => `<li><button type="button">${h.innerHTML}</button></li>`).join('')}</ol></details>`;
+    box.querySelectorAll('button').forEach((b, i) => { hs[i].tabIndex = -1; b.onclick = () => { hs[i].scrollIntoView(); hs[i].focus({ preventScroll: true }); }; });
+    $('.read > .lh').after(box);
+    // Mark the section that is being read
+    const bs = [...box.querySelectorAll('button')], mark = () => { if (!box.isConnected) return removeEventListener('scroll', mark); let at = -1; hs.forEach((h, i) => { if (h.getBoundingClientRect().top < 160) at = i; }); bs.forEach((b, i) => i === at ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')); };
+    addEventListener('scroll', mark, { passive: true });
+  }
+
+  // In a mock interview, a paragraph that starts with a bold sentence is a question. Everything up to the next one is its answer.
+  function hideAnswers() {
+    const isQ = e => e.tagName === 'P' && e.firstChild && e.firstChild.nodeName === 'STRONG' && e.firstChild.textContent.length > 11, isWeak = e => e.tagName === 'P' && /^.{0,12}weak answer/i.test(e.textContent);
+    main.querySelectorAll('.read > p').forEach(p => {
+      if (!isQ(p) || isWeak(p)) return;
+      const d = document.createElement('details'), a = document.createElement('div'); a.className = 'a';
+      d.innerHTML = '<summary>' + p.firstChild.innerHTML + '</summary>'; p.firstChild.remove();
+      if (p.textContent.trim()) { const rest = document.createElement('p'); rest.append(...p.childNodes); a.append(rest); }
+      while (p.nextElementSibling && !isQ(p.nextElementSibling) && !isWeak(p.nextElementSibling) && !/^H\d$/.test(p.nextElementSibling.tagName) && !p.nextElementSibling.classList.contains('foot')) a.append(p.nextElementSibling);
+      d.append(a); p.replaceWith(d);
+    });
+  }
+
+  function qa(t) {
+    const lv = t.qa.map((q, i) => i).filter(i => (level === 'all' || t.qa[i].lv === level) && (!hot || t.qa[i].hot)), n = l => t.qa.filter(q => l === 'all' || q.lv === l).length;
+    main.innerHTML = head(t, 'Interview questions') + '<p class="lead">Say your answer aloud before you open the model answer. Then mark how it went.</p>' +
+      `<fieldset class="filter"><legend>Years of experience</legend><div class="seg">${[['all', 'All'], ['0-1', '0 to 1'], ['1-2', '1 to 2'], ['2-3', '2 to 3']].map(([v, l]) => `<label><input type="radio" name="lv" value="${v}"${v === level ? ' checked' : ''}><span>${l} <small>${n(v)}</small></span></label>`).join('')}</div><label class="pill"><input type="checkbox" id="hot"${hot ? ' checked' : ''}><span>${ic('flame')}Asked often <small>${t.qa.filter(q => q.hot).length}</small></span></label><p class="knew"></p></fieldset><div class="qas">` +
+      (lv.length ? '' : '<p>No questions match. Choose another level or turn off “Asked often”.</p>') +
+      lv.map(i => [t.qa[i], i]).map(([q, i]) => `<details data-i="${i}"><summary>${ic('chevron-right')}<span class="qt">${q.q}</span><span class="tags">${q.hot ? `<span class="tag hot">${ic('flame')}Asked often</span>` : ''}<span class="tag">${q.lv.replace('-', ' to ')} years</span><span class="tag st"></span></span></summary><div class="a">${q.a}<div class="act"><button type="button" data-v="good">${ic('check')}I knew it</button><button type="button" data-v="again">${ic('rotate-ccw')}Review again</button></div></div></details>`).join('') + '</div>' +
+      (t.sources.length ? `<h2>Where these questions come from</h2><p>Questions were collected from the pages below and reworded. The answers were written for this app. “Asked often” means the same subject came up on at least two pages we read. Experience levels are mostly our own estimate.</p><ul>${t.sources.map(s => `<li><a href="${s.u}" target="_blank" rel="noopener noreferrer">${s.n}</a></li>`).join('')}</ul>` : '');
+    main.querySelectorAll('[name=lv]').forEach(r => r.onchange = () => { level = r.value; qa(t); $('[name=lv]:checked').focus(); });
+    $('#hot').onchange = e => { hot = e.target.checked; qa(t); $('#hot').focus(); };
+    main.querySelectorAll('details').forEach(d => {
+      const k = t.id + '/' + d.dataset.i, tag = () => { const v = S.qa[k]; $('.st', d).textContent = v === 'good' ? 'Knew it' : v ? 'Review again' : ''; d.dataset.v = v || ''; const good = t.qa.filter((_, i) => S.qa[t.id + '/' + i] === 'good').length; $('.knew').textContent = good ? `You knew ${good} of ${t.qa.length}` : ''; };
+      tag(); d.querySelectorAll('button[data-v]').forEach(b => b.onclick = () => { S.qa[k] = b.dataset.v; save(); tag(); d.open = false; $('summary', d).focus(); });
+    });
+    langTabs();
+  }
+
+  // One engine for quizzes, mistakes and mock tests. Test mode hides answers until the end.
+  function run(box, qs, opt) {
+    const items = qs.map(q => ({ q, order: shuffle([0, 1, 2, 3]), pick: null }));
+    let i = 0, left = opt.seconds, clock;
+    if (opt.seconds) {
+      const end = Date.now() + opt.seconds * 1000;
+      timer = setInterval(() => { left = Math.max(0, Math.round((end - Date.now()) / 1000)); clock = $('#clock'); if (clock) clock.textContent = time(left); if (!left) finish(); }, 500);
+    }
+    const time = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' left';
+    function show() {
+      const it = items[i], lastQ = i === items.length - 1;
+      if (!$('.qbar', box)) box.innerHTML = '<div class="qhead"></div><div class="qbar" aria-hidden="true"><i></i></div><div class="card"></div>';
+      $('.qhead', box).innerHTML = `<span>Question <b>${i + 1}</b> of ${items.length}</span>${opt.seconds ? `<span class="clock">${ic('timer')}<span id="clock">${time(left)}</span></span>` : opt.mixed ? `<span>${esc(short(it.q.topic))}</span>` : '<span class="hint">Keys 1 to 4 answer, Enter goes on</span>'}`;
+      const card = $('.card', box);
+      card.innerHTML = `<p class="q">${it.q.q}</p><div class="opts">${it.order.map((o, n) => `<button type="button" class="opt" data-o="${o}" aria-pressed="false"><b>${n + 1}</b><span>${it.q.o[o]}</span></button>`).join('')}</div><div class="fb" role="status"></div><div class="act">${opt.test && i ? `<button type="button" id="back">${ic('arrow-left')}Back</button>` : ''}<button type="button" class="primary" id="fwd">${lastQ ? 'Finish' : 'Next'}${ic('arrow-right')}</button></div>`;
+      card.querySelectorAll('.opt').forEach(b => b.onclick = () => pick(+b.dataset.o));
+      $('#fwd', box).onclick = fwd;
+      if ($('#back', box)) $('#back', box).onclick = () => { i--; show(); };
+      if (started && !calm && card.animate) card.animate([{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      paint();
+    }
+    function paint() {
+      const it = items[i], done = !opt.test && it.pick !== null, right = it.pick === it.q.a;
+      $('.qbar i', box).style.width = (i + (it.pick !== null ? 1 : 0)) / items.length * 100 + '%';
+      box.querySelectorAll('.opt').forEach(b => { const o = +b.dataset.o; b.setAttribute('aria-pressed', it.pick === o); b.disabled = done; b.classList.toggle('ok', done && o === it.q.a); b.classList.toggle('no', done && o === it.pick && !right); });
+      $('.fb', box).innerHTML = done ? `<div class="exp ${right ? 'yes' : 'nope'}">${ic(right ? 'circle-check' : 'lightbulb')}<div><strong>${right ? 'Correct.' : 'Not quite.'}</strong> ${it.q.e}</div></div>` : '';
+      $('#fwd', box).hidden = !done && !opt.test; if (done) $('#fwd', box).focus({ preventScroll: true });
+    }
+    function pick(o) { const it = items[i]; if (!opt.test && it.pick !== null) return; it.pick = o; paint(); }
+    function fwd() {
+      if (i < items.length - 1) { i++; return show(); }
+      const blank = items.filter(x => x.pick === null).length;
+      if (blank && !confirm(plural(blank, 'question') + ' not answered. Finish anyway?')) return;
+      finish();
+    }
+    keys = e => {
+      if ($('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+      if (/^[1-4]$/.test(e.key)) pick(items[i].order[+e.key - 1]);
+      else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'A' && $('#fwd', box) && !$('#fwd', box).hidden) fwd();
+    };
+    function finish() {
+      clearInterval(timer); timer = null; keys = null;
+      const ok = items.filter(x => x.pick === x.q.a).length;
+      items.forEach(x => { if (x.pick === x.q.a) delete S.wrong[x.q.key]; else S.wrong[x.q.key] = 1; });
+      opt.done && opt.done(ok, items.length); save(); drawNav(opt.nav);
+      const by = {}; items.forEach(x => { const b = by[x.q.topic.id] = by[x.q.topic.id] || { t: x.q.topic, ok: 0, n: 0 }; b.n++; if (x.pick === x.q.a) b.ok++; });
+      const bad = items.filter(x => x.pick !== x.q.a), part = ok / items.length;
+      box.innerHTML = `<div class="result"><div class="total">${ring(part * 100)}<p><b>${Math.round(part * 100)}%</b></p></div><div><p class="score">${ok} of ${items.length}</p><p>${part >= .8 ? 'Strong result. You are ready to discuss this in an interview.' : part >= .5 ? 'Good base. Review the questions below, then try again.' : 'Read the lessons again before the next attempt.'}</p>
+        <div class="act"><button type="button" class="primary" id="again">${ic('rotate-ccw')}Try again</button><a class="btn" href="#/">Home</a></div></div></div>` +
+        (Object.keys(by).length > 1 ? '<h2>By topic</h2><div class="bytopic">' + Object.values(by).sort((a, b) => a.ok / a.n - b.ok / b.n).map(b => `<a data-zone="${zone(b.t)}" href="#/t/${b.t.id}">${ic(b.t.id)}<span>${esc(short(b.t))}</span><i class="meter"><i style="width:${b.ok / b.n * 100}%"></i></i><b>${b.ok} of ${b.n}</b></a>`).join('') + '</div>' : '') +
+        (bad.length ? '<h2>Questions to review</h2>' + '<div class="reviews">' + bad.map(x => `<div class="review"><h3>${x.q.q}</h3><p class="bad">${ic('x')}<span><span class="sr">Your answer: </span>${x.pick === null ? 'Not answered' : x.q.o[x.pick]}</span></p><p class="good">${ic('check')}<span><span class="sr">Correct: </span>${x.q.o[x.q.a]}</span></p><p class="why">${x.q.e}</p></div>`).join('') + '</div>' : '');
+      $('#again', box).onclick = opt.again; window.scrollTo(0, 0);
+    }
+    show();
+  }
+
+  function quiz(t) {
+    main.innerHTML = head(t, 'Quiz') + '<div id="box"></div>';
+    run($('#box'), shuffle(pool([t])), { nav: t.id, again: () => quiz(t), done: (s, n) => { const b = S.quiz[t.id]; S.quiz[t.id] = { best: Math.max(s, b ? b.best : 0), total: n }; } });
+  }
+
+  function mistakes() {
+    const qs = shuffle(pool(T).filter(q => S.wrong[q.key]));
+    main.innerHTML = `<h1>My mistakes</h1><p class="lead">Questions you got wrong stay here until you answer them correctly.</p><div id="box"></div>`;
+    if (qs.length) run($('#box'), qs, { nav: 'mistakes', mixed: true, again: route }); else $('#box').innerHTML = `<div class="empty"><span class="tile">${ic('circle-check')}</span><h2>Nothing to review</h2><p>Take a quiz or a mock test. Every question you miss waits for you here.</p><a class="btn primary" href="#/test">Take a mock test${ic('arrow-right')}</a></div>`;
+  }
+
+  function test() {
+    main.innerHTML = `<h1>Mock test</h1><p class="lead">Mixed questions with one minute each. Answers appear at the end.</p><form class="setup"><fieldset><legend>Topics</legend><div class="quick"><button type="button" data-all="1">Select all</button><button type="button" data-all="">Clear</button></div>${MAP.map(([k, l, ids]) => `<div class="pick" data-zone="${k}"><h3>${l}</h3><div>${ids.map(id => T.find(t => t.id === id)).filter(Boolean).map(t => `<label class="pill"><input type="checkbox" name="t" value="${t.id}" checked><span>${ic(t.id)}${esc(short(t))}</span></label>`).join('')}</div></div>`).join('')}</fieldset>
+      <fieldset class="start"><legend>Number of questions</legend><div class="seg">${[10, 20, 40].map(n => `<label><input type="radio" name="n" value="${n}"${n === 20 ? ' checked' : ''}><span>${n} <small>${n} min</small></span></label>`).join('')}</div><button class="primary">Start test${ic('arrow-right')}</button><p class="bad" id="err" role="alert"></p></fieldset></form>
+      ${S.tests.length ? '<h2>Past results</h2><ol class="past">' + S.tests.slice(-10).reverse().map(r => { const p = Math.round(r.score / r.total * 100); return `<li><span>${esc(r.date)}</span><i class="meter"><i style="width:${p}%"></i></i><b>${r.score} of ${r.total}</b><em>${p}%</em></li>`; }).join('') + '</ol>' : ''}`;
+    main.querySelectorAll('[data-all]').forEach(b => b.onclick = () => main.querySelectorAll('[name=t]').forEach(c => { c.checked = !!b.dataset.all; }));
+    $('form').onsubmit = e => {
+      e.preventDefault();
+      const f = new FormData(e.target), ids = f.getAll('t');
+      if (!ids.length) { $('#err').textContent = 'Choose at least one topic.'; return; }
+      const qs = shuffle(pool(T.filter(t => ids.includes(t.id)))).slice(0, +f.get('n'));
+      main.innerHTML = '<h1>Mock test</h1><div id="box"></div>';
+      run($('#box'), qs, { nav: 'test', test: true, seconds: qs.length * 60, again: test, done: (s, n) => S.tests.push({ date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }), score: s, total: n }) });
+    };
+  }
+
+  let sqlReady = null;
+  const engine = () => sqlReady || (sqlReady = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'app/vendor/sql-asm.js'; s.onload = () => initSqlJs().then(ok, no); s.onerror = no; document.head.append(s); }));
+  const table = r => !r ? '<p>The query returned no rows.</p>' : `<div class="tw"><table><thead><tr>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${r.values.slice(0, 200).map(v => `<tr>${v.map(c => `<td>${c === null ? '<em>NULL</em>' : esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const drafts = {};
+  function lab(i) {
+    const k = LAB.tasks[i];
+    main.innerHTML = `<h1>SQL lab</h1><p class="lead">Write real queries against a small shop database. It runs in your browser and resets on every run, so you cannot break anything.</p><div class="lab"><ol>${LAB.tasks.map((x, n) => `<li><a href="#/lab/${n}"${n === i ? ' aria-current="page"' : ''}${S.sql[n] ? ' class="done"' : ''}><span class="no">${S.sql[n] ? ic('check') + '<span class="sr">Solved</span>' : n + 1}</span>${esc(x.t)}</a></li>`).join('')}</ol><div>
+      <h2>${esc(k.t)}<span class="tag">${k.l}</span></h2><p class="task">${esc(k.p)}</p><div class="editor"><div>${ic('sql')}query.sql<kbd>Ctrl Enter</kbd></div><textarea id="sql" spellcheck="false" aria-label="Your SQL query" placeholder="SELECT ...">${esc(drafts[i] || '')}</textarea></div>
+      <div class="act"><button type="button" class="primary" id="run">${ic('play')}Run and check</button><button type="button" id="hint">${ic('lightbulb')}Hint</button><button type="button" id="ans">${ic('eye')}Show answer</button>${i < LAB.tasks.length - 1 ? `<a class="btn" href="#/lab/${i + 1}">Next task</a>` : ''}</div>
+      <p class="mut">Column names do not matter, but column order does.${k.ordered ? ' Row order is checked too.' : ''}</p><div id="help"></div><div id="out" role="status"></div>
+      <details><summary>Tables and data</summary><div class="a" id="tabs"><pre><code>${esc(LAB.schema)}</code></pre></div></details></div></div>`;
+    const ta = $('#sql'), out = $('#out');
+    ta.oninput = () => { drafts[i] = ta.value; };
+    ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } };
+    $('#hint').onclick = () => { $('#help').innerHTML = `<div class="exp">${ic('lightbulb')}<div>${esc(k.h)}</div></div>`; };
+    $('#ans').onclick = () => { $('#help').innerHTML = `<pre><code>${esc(k.s.replace(/ (FROM|LEFT JOIN|JOIN|WHERE|GROUP BY|HAVING|ORDER BY|UNION ALL) /g, '\n$1 '))}</code></pre>`; };
+    async function go() {
+      if (!ta.value.trim()) { out.innerHTML = '<p>Write a query first.</p>'; return; }
+      out.innerHTML = '<p>Running…</p>';
+      let db;
+      try {
+        const SQL = await engine(), fresh = () => { const d = new SQL.Database(); d.run(LAB.schema + LAB.data); return d; };
+        db = fresh(); const want = db.exec(k.s)[0]; db.close();
+        db = fresh(); const res = db.exec(ta.value), got = res[res.length - 1], ok = LAB.same(got, want, k.ordered);
+        if (ok) { S.sql[i] = 1; save(); drawNav('lab'); }
+        out.innerHTML = `<p class="verdict ${ok ? 'yes' : 'nope'}">${ic(ok ? 'circle-check' : 'triangle-alert')}<span><strong>${ok ? 'Correct.' : 'Not the expected result yet.'}</strong> Your query returned ${plural(got ? got.values.length : 0, 'row')}.</span></p>${table(got)}${ok ? '' : `<details><summary>Show the expected result</summary><div class="a">${table(want)}</div></details>`}`;
+      } catch (e) { out.innerHTML = `<p class="bad"><strong>SQL error:</strong> ${esc(e && e.message || 'The SQL engine could not load. Check that app/vendor/sql-asm.js exists.')}</p>`; }
+      finally { if (db) db.close(); }
+    }
+    $('#run').onclick = go;
+    $('details', main).ontoggle = async e => {
+      if (!e.target.open || $('#tabs h3')) return;
+      const SQL = await engine(), d = new SQL.Database(); d.run(LAB.schema + LAB.data);
+      const box = $('#tabs'); if (box) box.insertAdjacentHTML('beforeend', ['customers', 'products', 'orders', 'order_items', 'employees'].map(n => `<h3>${n}</h3>${table(d.exec('SELECT * FROM ' + n)[0])}`).join('')); d.close();
+    };
+  }
+
+  // Search. The index is the plain text of all lessons, made at the first search.
+  const ENT = { lt: '<', gt: '>', amp: '&', quot: '"', '#39': "'" };
+  const text = h => h.replace(/<\/(p|li|td|th|h\d|div|aside|text|dt|dd|pre|span|strong)>/g, ' ').replace(/<[^>]*>/g, '').replace(/&(lt|gt|amp|quot|#39);/g, (_, e) => ENT[e]).replace(/\s+/g, ' ');
+  let index = null;
+  function lookup(s) {
+    index = index || ORDER.flatMap(t => t.lessons.map((l, i) => { const b = text(l.html); return { t, l, i, b, low: b.toLowerCase(), tl: l.title.toLowerCase(), tt: (t.title + ' ' + short(t)).toLowerCase() }; }));
+    const q = s.toLowerCase().trim(), words = q.split(/\s+/).filter(Boolean); if (!words.length) return [];
+    return index.filter(x => words.every(w => x.tl.includes(w) || x.low.includes(w) || x.tt.includes(w))).map(x => ({ x, w: x.tl.startsWith(q) ? 0 : x.tl.includes(q) ? 1 : words.every(w => x.tl.includes(w)) ? 2 : x.low.includes(q) ? 3 : 4 })).sort((a, b) => a.w - b.w).map(({ x }) => {
+      const hit = Math.max(x.low.indexOf(q), 0) || Math.max(x.low.indexOf(words[0]), 0), at = Math.max(0, hit - 50), part = x.b.slice(at, at + 170).replace(/\s\S*$/, '');
+      return { t: x.t, l: x.l, i: x.i, s: at ? '… ' + part.replace(/^\S*\s/, '') : part.trim() };
+    });
+  }
+  const lit = (s, q) => { const w = q.trim().split(/\s+/).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); return w.length ? s.split(new RegExp('(' + w.join('|') + ')', 'i')).map((p, i) => i % 2 ? '<mark>' + esc(p) + '</mark>' : esc(p)).join('') : esc(s); };
+  function search(s) {
+    const hits = lookup(s);
+    main.innerHTML = `<h1>${plural(hits.length, 'lesson')} for “${esc(s)}”</h1>` + (hits.length ? '<ul class="rows found">' + hits.map(h => `<li><a data-zone="${zone(h.t)}" href="#/t/${h.t.id}/${h.i}"><span class="tile">${ic(h.t.id)}</span><span class="t">${lit(h.l.title, s)}</span><span class="r">${esc(short(h.t))}</span><span class="s">${lit(h.s, s)} …</span></a></li>`).join('') + '</ul>' : '<p class="lead">Try a shorter word, such as “index” or “cache”.</p>');
+  }
+  const find = $('#find');
+  function openFind() {
+    if (find.open || !find.showModal) return;
+    find.innerHTML = `<div class="fbox"><label>${ic('search')}<input type="search" placeholder="Search 474 lessons" aria-label="Search lessons" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="hits"></label><div id="hits" role="listbox" aria-label="Results"></div><p class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></p></div>`.replace('474', ORDER.reduce((n, t) => n + t.lessons.length, 0));
+    const inp = $('input', find), list = $('#hits'); let at = 0;
+    const mark = () => { const o = [...list.querySelectorAll('a')]; o.forEach((a, i) => { a.setAttribute('aria-selected', i === at); }); if (o[at]) { inp.setAttribute('aria-activedescendant', o[at].id); o[at].scrollIntoView({ block: 'nearest' }); } else inp.removeAttribute('aria-activedescendant'); };
+    const line = (h, z, i, a, b, c) => `<a role="option" data-zone="${z}" href="${h}"><span class="tile">${ic(i)}</span><span><b>${a}</b><small>${b}</small></span>${c ? `<em>${c}</em>` : ''}</a>`;
+    const draw = () => {
+      const s = inp.value.trim(); at = 0;
+      if (!s) { const n = nextUp(); list.innerHTML = '<h3>Go to</h3>' + (n ? line(`#/t/${n[0].id}/${n[1]}`, zone(n[0]), n[0].id, esc(n[0].lessons[n[1]].title), 'Your next lesson') : '') + line('#/lab/0', 'data', 'table', 'SQL lab', 'Write real queries') + line('#/test', 'svc', 'timer', 'Mock test', 'One minute per question') + line('#/mistakes', 'ai', 'rotate-ccw', 'My mistakes', 'Questions to review'); }
+      else {
+        const q = s.toLowerCase(), stem = q.slice(0, Math.max(3, q.length - 2)), rank = t => short(t).toLowerCase().includes(q) ? 0 : q.length > 3 && short(t).toLowerCase().includes(stem) ? 1 : (t.title + ' ' + t.summary).toLowerCase().includes(q) ? 2 : 9, ts = ORDER.filter(t => rank(t) < 9).sort((a, b) => rank(a) - rank(b)).slice(0, 3), hits = lookup(s);
+        list.innerHTML = (ts.length ? '<h3>Topics</h3>' + ts.map(t => line('#/t/' + t.id, zone(t), t.id, lit(short(t), s), esc(t.summary))).join('') : '') + (hits.length ? '<h3>Lessons</h3>' + hits.slice(0, 7).map(h => line(`#/t/${h.t.id}/${h.i}`, zone(h.t), h.t.id, lit(h.l.title, s), lit(h.s, s), esc(short(h.t)))).join('') + (hits.length > 7 ? line('#/search/' + encodeURIComponent(s), 'whole', 'search', `Show all ${hits.length} lessons`, 'Open the full list') : '') : ts.length ? '' : `<p class="none">No lesson contains “${esc(s)}”. Try a shorter word.</p>`);
+      }
+      list.querySelectorAll('a').forEach((a, i) => { a.id = 'hit' + i; a.tabIndex = -1; a.onmousemove = () => { if (at !== i) { at = i; mark(); } }; a.onclick = () => find.close(); }); mark();
+    };
+    inp.oninput = draw;
+    inp.onkeydown = e => {
+      const n = list.querySelectorAll('a').length;
+      if (e.key === 'Escape') { e.preventDefault(); find.close(); return; } // a search field uses the first Escape to clear itself
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (n) { at = (at + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; mark(); } }
+      else if (e.key === 'Enter') { e.preventDefault(); const a = list.querySelectorAll('a')[at]; if (a) { const h = a.getAttribute('href'); find.close(); location.hash = h; } }
+    };
+    document.querySelectorAll('dialog[open]').forEach(d => d.close()); draw(); find.showModal(); inp.focus();
+  }
+
+  function route() {
+    clearInterval(timer); timer = null; keys = null;
+    const p = location.hash.replace(/^#\/?/, '').split('/'), t = p[0] === 't' && T.find(x => x.id === p[1]);
+    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world' }[p[2]], page = { lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
+    let query = p.slice(1).join('/'); try { query = decodeURIComponent(query); } catch (e) { /* keep raw text */ }
+    closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    setTop(t, t ? (at ? at.title : tab) : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : page);
+    drawNav(t ? t.id : page ? p[0] : '');
+    if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (at) lesson(t, +p[2]); else topic(t); }
+    else if (p[0] === 'lab') lab(LAB.tasks[p[1]] ? +p[1] : 0);
+    else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes();
+    else if (p[0] === 'search') search(query);
+    else home();
+    document.body.classList.toggle('reading', !!at);
+    window.scrollTo(0, 0); progress(); main.focus({ preventScroll: true });
+    if (started && !calm && main.animate) main.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    started = true;
+  }
+  const bar = $('#bar'), progress = () => { const h = document.documentElement.scrollHeight - innerHeight; bar.style.transform = `scaleX(${h > 0 ? Math.min(1, scrollY / h) : 0})`; };
+  addEventListener('scroll', progress, { passive: true });
+  const themeBtn = $('#theme'), drawTheme = () => { const dark = document.documentElement.dataset.theme === 'dark'; themeBtn.innerHTML = ic(dark ? 'sun' : 'moon'); themeBtn.setAttribute('aria-label', dark ? 'Use the light theme' : 'Use the dark theme'); themeBtn.title = themeBtn.getAttribute('aria-label'); };
+  themeBtn.onclick = () => { const flip = () => { S.theme = document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; save(); drawTheme(); }; document.startViewTransition && !calm ? document.startViewTransition(flip) : flip(); };
+  drawTheme();
+  $('#open-find').innerHTML = ic('search') + '<span>Search lessons</span><kbd>Ctrl K</kbd>'; $('#open-find').setAttribute('aria-label', 'Search lessons'); $('#open-find').onclick = openFind;
+  document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+  $('#menu').innerHTML = ic('menu');
+  const menu = $('#menu');
+  function closeNav() { nav.classList.remove('open'); menu.setAttribute('aria-expanded', 'false'); }
+  menu.onclick = e => { e.stopPropagation(); nav.classList.add('open'); menu.setAttribute('aria-expanded', 'true'); ($('.item[aria-current]', nav) || $('.brand', nav)).focus({ preventScroll: true }); };
+  document.addEventListener('click', e => { if (nav.classList.contains('open') && !nav.contains(e.target)) closeNav(); });
+  document.addEventListener('keydown', e => { if ((e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) { e.preventDefault(); openFind(); return; } if (e.key === 'Escape' && nav.classList.contains('open')) { closeNav(); menu.focus(); } if (keys) keys(e); });
+  window.addEventListener('hashchange', route);
+  route();
+})();

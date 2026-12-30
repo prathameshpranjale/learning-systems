@@ -1,0 +1,44 @@
+# Learning Systems
+
+Open `index.html` in a browser (double-click it). It works offline.
+
+- `notes/`: all lessons, quizzes and interview questions as plain Markdown. You can read and edit these.
+- `app/`: the interface, plus `vendor/sql-asm.js` (sql.js 1.10.3, MIT licence) for the SQL lab.
+- `tools/build.js`: rebuilds the app after you edit the notes. Run `node tools/build.js`.
+
+Progress is stored in the browser you use. Clearing site data or changing browser resets it.
+
+## Note format
+`@@lesson Title` starts a lesson, `@@quiz` a quiz and `@@qa` the interview questions.
+In a quiz, `?` is the question, `-` a wrong option, `+` the correct one and `!` the explanation.
+Each interview question starts with a level: `? {0-1} ...`, `{1-2}` or `{2-3}` years. Add `*` (`{0-1*}`) if it is asked often.
+`@@sources` lists the pages used: `- Name | https://...`
+
+Add new lessons and questions at the end of their section. Progress is stored by position, so reordering mixes it up.
+Check one file with `node tools/build.js --check 02-dns.md`.
+
+## Run it on localhost
+Double-click `start.bat`, or run `node tools/serve.js`, then open http://localhost:4321.
+Progress at this address is separate from progress saved when opening `index.html` directly.
+
+## Visuals
+Diagrams are fenced blocks in the notes: `seq`, `flow`, `graph`, `layers`, `bars`, `fields`, `timeline`, `tree` and `cells` (see `tools/diagrams.js`).
+Each lesson ends with a `real` card: `Where:`, `Problem:`, `Fix:` and an optional `Story: text | https://source`.
+Interactive visuals use a fence with `viz` and a name, such as `viz joins`. They live in `app/viz.js` and `app/viz-deep.js` (the low-level topics).
+In these files, each line that starts with two spaces and `V.name = ` makes the name available to the notes. The logic is in `L`, so it can be tested without a page.
+
+## Code blocks
+Blocks tagged `python`, `java`, `cpp`, `c`, `go`, `js` or `rust` get a language label and coloured keywords on a dark panel (see `tools/highlight.js`). `sql`, `json` and `bash` blocks get a label too, but never become language tabs.
+Put blocks in different languages directly after each other, with only blank lines between them, and they become tabs. The chosen language is remembered for all lessons.
+All other blocks (`bash`, `sql`, `yaml`, `dockerfile`, no tag) stay plain.
+
+## Menu and page list
+The study plan is the list `PLAN` at the top of `app/app.js`. It decides the order and headings of the menu, the home page and the mock test. A new topic needs its id there: the file name without the number, such as `caching` for `16-caching.md`. Topics without a notes file are skipped. `SHORT` holds the short names for the menu, and `MAP` decides where a topic stands in the drawing on the home page.
+A lesson with four or more `##` headings gets an “On this page” list. It is at the side on wide screens and folded at the top on small ones.
+
+## Theme
+The course is drawn as one system with seven areas. Each area has a colour (`data-zone` in `app/app.js`), and that colour follows its topics through the menu, the home page, the lessons and the quiz. Everything else is neutral.
+All colours, sizes and spaces are variables at the top of `app/style.css`, once for each theme. Use these variables in new diagrams and visuals, never a fixed colour.
+Three meanings stay the same everywhere: amber is "look here now", red is a mistake or a loss, green is right. Red and green always come with a word, a sign or another border too.
+The fonts (Mona Sans, JetBrains Mono) are inside `app/fonts.css` and the icons (Lucide) inside `app/icons.js`, so the site needs no internet. Their licences are in `app/licenses`.
+Ctrl+K or `/` opens the search.

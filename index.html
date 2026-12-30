@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learning Systems</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27%23131722%27/%3E%3Cpath d=%27M8 10h9a4 4 0 0 1 0 8h-2a3 3 0 0 0 0 6h9%27 stroke=%27%2389c3fe%27 stroke-width=%272.6%27 fill=%27none%27 stroke-linecap=%27round%27/%3E%3Ccircle cx=%278%27 cy=%2710%27 r=%273%27 fill=%27%23fff%27/%3E%3Ccircle cx=%2724%27 cy=%2724%27 r=%273%27 fill=%27%236cd6a7%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app/fonts.css">
+<link rel="stylesheet" href="app/style.css">
+<script>try{document.documentElement.dataset.theme=(JSON.parse(localStorage.getItem('interview-prep')||'{}').theme)||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}</script>
+</head>
+<body>
+<nav id="nav" aria-label="Topics"></nav>
+<header id="top">
+<button type="button" class="icon" id="menu" aria-label="Open menu" aria-expanded="false" aria-controls="nav"></button>
+<div id="crumbs"></div>
+<button type="button" id="open-find"></button>
+<button type="button" class="icon" id="theme"></button>
+<i id="bar" aria-hidden="true"></i>
+</header>
+<main id="main" tabindex="-1"></main>
+<dialog id="find" aria-label="Search lessons"></dialog>
+<dialog id="big" aria-label="Diagram in full size"></dialog>
+<script src="app/data.js"></script>
+<script src="app/icons.js"></script>
+<script src="app/lab.js"></script>
+<script src="app/viz.js"></script>
+<script src="app/viz-deep.js"></script>
+<script src="app/app.js"></script>
+</body>
+</html>
