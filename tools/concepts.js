@@ -60,22 +60,6 @@ function page(c, src, { md, inline, topics, strict }) {
   return { short: inline(head.short), lessons, plain: md(get('In plain words')), html, minutes: Math.max(3, Math.round(body.replace(/^```(?:python|java|cpp|go|js|c|rust|output)[\s\S]*?^```/gm, '').split(/\s+/).length / 130)) };
 }
 
-// Places for the big map. Topics of one area stand together; links pull, neighbours push. The same input always gives the same picture.
-const HOME = { networks: [0, 0], dns: [0, 1], 'tcp-udp': [1, 0], 'http-https': [1, 1], 'api-design': [2, 0], microservices: [2, 1], 'system-design': [2, 2], 'case-studies': [3, 2], caching: [3, 1], sql: [3, 0], 'storage-engines': [4, 0], 'distributed-systems': [4, 1], 'cpu-memory': [4, 2], 'c-cpp': [4, 3], concurrency: [3, 3], linux: [1, 2], containers: [0, 2], java: [2, 3], python: [1, 3], 'lld-patterns': [0, 3], dsa: [5, 3], 'llm-rag': [5, 0], 'ai-tools': [5, 1], 'llm-architecture': [5, 2] };
-function place(C) {
-  const N = Object.values(C), at = Object.fromEntries(N.map((c, i) => { const [x, y] = HOME[c.t] || [2, 2], a = i * 2.39996; return [c.id, { x: x * 430 + Math.cos(a) * 90, y: y * 400 + Math.sin(a) * 90, hx: x * 430, hy: y * 400 }]; }));
-  const E = N.flatMap(c => c.needs.map(n => [at[c.id], at[n], C[n].t === c.t])), P = N.map(c => at[c.id]);
-  for (let k = 0; k < 500; k++) {
-    const cool = 1 - k / 500;
-    for (const p of P) { p.dx = (p.hx - p.x) * .035; p.dy = (p.hy - p.y) * .035; }
-    for (const [a, b, same] of E) { const f = same ? .02 : .0015; a.dx += (b.x - a.x) * f; a.dy += (b.y - a.y) * f; b.dx += (a.x - b.x) * f; b.dy += (a.y - b.y) * f; }
-    // Labels are wide and low, so a neighbour needs more room at the sides than above
-    for (let i = 0; i < P.length; i++) for (let j = 0; j < i; j++) { const a = P[i], b = P[j], x = (a.x - b.x) / 1.9, y = a.y - b.y, d = Math.hypot(x, y) || 1; if (d < 74) { const f = (74 - d) / d * .32; a.dx += x * f * 1.9; a.dy += y * f; b.dx -= x * f * 1.9; b.dy -= y * f; } }
-    for (const p of P) { p.x += p.dx * (cool * .8 + .2); p.y += p.dy * (cool * .8 + .2); }
-  }
-  return Object.fromEntries(N.map(c => [c.id, [Math.round(at[c.id].x), Math.round(at[c.id].y)]]));
-}
-
 module.exports = ({ root, md, inline, topics, only }) => {
   const C = graph(root), W = words(C, root), file = id => path.join(root, 'concepts', id + '.md'), read = id => fs.readFileSync(file(id), 'utf8').replace(/\r/g, '');
   const names = new Set(topics.map(t => t.id)); for (const c of Object.values(C)) if (!names.has(c.t)) throw new Error(`Concept ${c.id} has an unknown topic: ${c.t}`);
@@ -84,8 +68,8 @@ module.exports = ({ root, md, inline, topics, only }) => {
   for (const f of fs.readdirSync(path.join(root, 'concepts'))) if (f.endsWith('.md') && !C[f.slice(0, -3)]) throw new Error('Not in _graph.txt: concepts/' + f);
   const have = Object.keys(C).filter(id => fs.existsSync(file(id))), missing = Object.keys(C).filter(id => !have.includes(id));
   if (missing.length && process.argv.includes('--strict')) throw new Error('No page for: ' + missing.join(', '));
-  const xy = place(C), index = {}, bodies = {};
-  for (const id in C) { const c = C[id]; index[id] = { n: c.n, t: c.t, needs: c.needs, see: c.see, xy: xy[id] }; }
+  const index = {}, bodies = {};
+  for (const id in C) { const c = C[id]; index[id] = { n: c.n, t: c.t, needs: c.needs, see: c.see }; }
   for (const id of have) { const p = make(id); Object.assign(index[id], { s: p.short, p: p.plain, l: p.lessons, m: p.minutes }); (bodies[C[id].t] = bodies[C[id].t] || {})[id] = p.html; }
   const out = path.join(root, 'app', 'c'); fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(root, 'app', 'concepts.js'), `window.CONCEPTS = ${JSON.stringify(index)};\nwindow.WORDS = ${JSON.stringify(W)};\n`);
