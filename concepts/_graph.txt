@@ -1,0 +1,299 @@
+# One line per concept: id | name | home topic | builds on | see also | words in the lessons that open it
+# "word" links in every topic. "~word" links only in the home topic. "word@a,b" links only in topics a and b.
+# "Go deeper" on a page is worked out from "builds on" of the other concepts.
+network-layers | Network layers | networks | - | packet, http-request | OSI model, TCP/IP model, ~encapsulation, ~layer model
+packet | Packet and frame | networks | network-layers | tcp-segment, mtu | ~packet, ~frame, Ethernet frame, IP packet
+ip-subnet | IP addresses and subnets | networks | packet | routing, nat | subnet, subnet mask, CIDR, IP address
+arp-switching | ARP and switching | networks | packet, ip-subnet | routing | ARP, MAC address, MAC table, VLAN
+routing | Routing and BGP | networks | ip-subnet | arp-switching, anycast-cdn | routing table, BGP, longest prefix match, default gateway, default route
+nat | NAT and connection tracking | networks | ip-subnet, tcp-connection | firewall, container-network | NAT, SNAT, DNAT, conntrack, connection tracking
+firewall | Firewalls and security groups | networks | nat | least-privilege | firewall, security group, iptables, nftables
+mtu | MTU and fragmentation | networks | packet | overlay-network | MTU, MSS, fragmentation@networks,tcp-udp,containers, path MTU discovery
+overlay-network | Overlay networks and VXLAN | networks | mtu, routing | container-network | VXLAN, overlay network
+latency-bandwidth | Latency, bandwidth and throughput | networks | packet | tail-latency, littles-law | bandwidth, throughput, round trip, round-trip time, RTT
+load-balancer | Load balancer | networks | tcp-connection, http-request | consistent-hashing, service-discovery, health-check | load balancer, load balancing, round robin, least connections
+reverse-proxy | Proxy and reverse proxy | networks | load-balancer | api-gateway, http-cache | reverse proxy, forward proxy
+dns-resolution | DNS resolution | dns | packet | dns-ttl, dns-records | recursive resolver, authoritative server, authoritative name server, DNS lookup, stub resolver
+dns-records | DNS records | dns | dns-resolution | dns-ttl | CNAME, A record, AAAA, MX record, TXT record, SRV record
+dns-ttl | TTL and DNS caching | dns | dns-resolution | cache-invalidation, dns-records | ~TTL, ~negative caching
+dns-delegation | Zones, delegation and glue | dns | dns-records | dns-resolution | glue record, ~delegation, ~zone
+dnssec | DNSSEC, DoT and DoH | dns | dns-delegation, digital-signature | tls-handshake | DNSSEC, DoH, DoT
+anycast-cdn | CDN, anycast and GeoDNS | dns | dns-resolution, routing | http-cache, multi-region | anycast, CDN, GeoDNS, edge server
+tcp-connection | TCP connection: handshake and states | tcp-udp | packet | tcp-segment, socket, syn-flood | three-way handshake, TIME_WAIT, CLOSE_WAIT, TCP handshake
+tcp-segment | Sequence numbers and ACKs | tcp-udp | tcp-connection | retransmission, flow-control | sequence number@tcp-udp,networks, SACK, cumulative ACK
+retransmission | Retransmission and loss recovery | tcp-udp | tcp-segment | congestion-control, retry-backoff | retransmission, fast retransmit, RTO@tcp-udp
+flow-control | Flow control and the sliding window | tcp-udp | tcp-segment | backpressure, congestion-control | flow control, receive window, ~sliding window, zero window
+congestion-control | Congestion control | tcp-udp | retransmission, flow-control | latency-bandwidth, quic | congestion control, congestion window, slow start@tcp-udp,http-https, CUBIC, BBR
+nagle-delayed-ack | Nagle and delayed ACK | tcp-udp | tcp-segment | socket | TCP_NODELAY, delayed ACK, Nagle
+udp | UDP | tcp-udp | packet | quic, tcp-connection | UDP
+quic | QUIC and HTTP/3 | tcp-udp | udp, congestion-control, tls-handshake | head-of-line-blocking | QUIC, HTTP/3
+socket | Sockets | tcp-udp | tcp-connection | file-descriptor, message-framing, epoll | ~socket, listen backlog, accept queue
+message-framing | Message framing | tcp-udp | socket | serialization, tcp-segment | message framing, length prefix
+connection-pool | Connection pool | tcp-udp | tcp-connection, socket | thread-pool, littles-law, timeout | connection pool, connection pooling, keep-alive
+syn-flood | SYN flood and SYN cookies | tcp-udp | tcp-connection | rate-limiting | SYN flood, SYN cookies, SYN queue
+http-request | HTTP request and response | http-https | tcp-connection | rest, http-status | request line, HTTP method, HTTP header, request header
+http-status | HTTP status codes | http-https | http-request | timeout, retry-backoff | status code
+http-cache | HTTP caching | http-https | http-request | anycast-cdn, cache-invalidation | Cache-Control, ETag, conditional request, max-age
+head-of-line-blocking | HTTP/2 and head-of-line blocking | http-https | http-request, tcp-segment | quic | HTTP/2, head-of-line blocking, multiplexing
+public-key-crypto | Symmetric and public-key encryption | http-https | hash-function | tls-handshake, digital-signature | public key, private key, AES, Diffie-Hellman, symmetric encryption
+digital-signature | Signatures and certificates | http-https | public-key-crypto | jwt, tls-handshake | digital signature, certificate authority, certificate chain, HMAC, X.509
+tls-handshake | TLS handshake | http-https | tcp-connection, public-key-crypto, digital-signature | quic | TLS handshake, TLS, forward secrecy, SNI
+cookie-session | Cookies and sessions | http-https | http-request | jwt, csrf | session cookie, SameSite, HttpOnly, ~cookie
+cors | Same-origin policy and CORS | http-https | http-request | csrf, cookie-session | CORS, preflight, same-origin policy
+xss | XSS and Content Security Policy | http-https | http-request | csrf, sql-injection | XSS, cross-site scripting, Content Security Policy, CSP@http-https,api-design
+csrf | CSRF | http-https | cookie-session | cors, xss | CSRF, cross-site request forgery
+websocket-sse | WebSocket and SSE | http-https | http-request, tcp-connection | event-loop, backpressure | WebSocket, SSE, long polling, server-sent events
+process | Process and fork | linux | virtual-memory | thread, copy-on-write, signals | fork@linux,python,concurrency,containers,cpu-memory,storage-engines,caching,c-cpp, zombie process, ~process, exec@linux
+file-descriptor | File descriptors and inodes | linux | process, system-call | socket, pipe-redirect | file descriptor, inode
+pipe-redirect | Pipes and redirection | linux | file-descriptor | backpressure | ~pipe, ~redirection, stdout, stderr
+signals | Signals | linux | process | graceful-shutdown | SIGTERM, SIGKILL, SIGCHLD, ~signal
+file-permissions | Permissions and capabilities | linux | file-descriptor | least-privilege | setuid, chmod, umask, Linux capabilities
+systemd-service | Services with systemd | linux | process, signals | graceful-shutdown | systemd, journalctl
+load-average | Load average and CPU use | linux | cpu-scheduler | littles-law | load average, iowait
+oom-killer | Memory pressure and the OOM killer | linux | page-fault | cgroup, swap | OOM killer, out-of-memory killer
+swap | Swap and page reclaim | linux | page-fault, page-cache | oom-killer | ~swap, swapping, page reclaim, swappiness
+sql-join | Joins | sql | relational-model | join-algorithms, null-logic | LEFT JOIN, INNER JOIN, ~join
+relational-model | Tables, keys and constraints | sql | - | normalization | foreign key, primary key
+null-logic | NULL and three-valued logic | sql | relational-model | sql-join | three-valued logic, ~NULL
+normalization | Normalization | sql | relational-model | denormalization | normalization@sql, 3NF, normal form
+denormalization | Denormalization and NoSQL modelling | sql | normalization | sharding, cqrs | denormalization, denormalized, denormalise
+window-functions | Window functions | sql | relational-model | sql-join | window function, ROW_NUMBER, PARTITION BY
+db-index | Database index | sql | b-tree, relational-model | query-planner, covering-index | database index, ~index
+covering-index | Composite and covering indexes | sql | db-index | query-planner | covering index, composite index, index-only scan, leftmost prefix
+query-planner | Query planner and EXPLAIN | sql | db-index, join-algorithms | covering-index | EXPLAIN ANALYZE, query planner, seq scan, sequential scan
+join-algorithms | Nested loop, hash and merge join | sql | sql-join, hash-table | query-planner | hash join, nested loop, merge join
+transaction | Transactions and ACID | sql | relational-model | isolation-levels, wal | ACID, ~transaction, atomicity
+isolation-levels | Isolation levels | sql | transaction | mvcc, optimistic-locking | isolation level, READ COMMITTED, REPEATABLE READ, SERIALIZABLE, phantom read, dirty read, write skew
+optimistic-locking | Optimistic and pessimistic locking | sql | transaction, race-condition | isolation-levels, compare-and-swap | optimistic locking, optimistic lock, pessimistic locking, SELECT FOR UPDATE, FOR UPDATE, lost update
+sql-injection | SQL injection | sql | relational-model | xss, least-privilege | SQL injection, prepared statement, parameterized query
+rest | REST | api-design | http-request | graphql, grpc | REST, RESTful, HATEOAS
+idempotency | Idempotency | api-design | http-request | retry-backoff, exactly-once, optimistic-locking | idempotent, idempotency, idempotency key
+pagination | Pagination | api-design | rest, db-index | covering-index | cursor pagination, pagination, offset pagination, keyset pagination
+api-versioning | API versioning and compatibility | api-design | rest | serialization | API versioning, backward compatible, breaking change
+jwt | JWT | api-design | digital-signature, cookie-session | oauth | JWT, JSON Web Token
+oauth | OAuth 2.0 and OpenID Connect | api-design | jwt, http-request | least-privilege | OAuth, OIDC, PKCE, OpenID Connect
+password-hashing | Password hashing | api-design | hash-function | public-key-crypto | bcrypt, Argon2, password hash, ~salt
+least-privilege | Access control: RBAC and object checks | api-design | oauth | file-permissions, multi-tenancy | RBAC, ABAC, least privilege, BOLA, IDOR
+multi-tenancy | Multi-tenancy | api-design | least-privilege | sharding, rate-limiting | multi-tenant, tenant isolation, noisy neighbour, noisy neighbor
+graphql | GraphQL and the N+1 problem | api-design | rest | grpc | GraphQL, N+1, DataLoader
+grpc | gRPC | api-design | head-of-line-blocking, serialization | rest, timeout | gRPC
+serialization | Serialization: JSON and Protocol Buffers | api-design | - | message-framing, api-versioning | Protocol Buffers, Protobuf, protobuf, serialization, varint
+webhook | Webhooks | api-design | http-request, idempotency | digital-signature, retry-backoff | webhook
+api-gateway | API gateway | microservices | reverse-proxy, rest | rate-limiting, service-discovery | API gateway, backend for frontend
+service-boundary | Service boundaries and the monolith | microservices | rest | cqrs, saga | bounded context, modular monolith, microservice, database per service
+service-discovery | Service discovery | microservices | dns-resolution, health-check | load-balancer | service discovery, service registry, service mesh
+health-check | Health checks | microservices | http-request | failure-detection, graceful-shutdown | health check, liveness probe, readiness probe
+message-queue | Message queue | microservices | service-boundary | event-log, backpressure, dead-letter-queue | message queue, message broker, RabbitMQ, SQS
+event-log | Event log and Kafka | microservices | message-queue, sharding | exactly-once, replication | Kafka, consumer group, ~offset
+dead-letter-queue | Dead letter queue | microservices | message-queue, retry-backoff | idempotency | dead letter queue, dead-letter queue, poison message, DLQ
+saga | Saga | microservices | transaction, message-queue | two-phase-commit, outbox | saga, compensating transaction, compensation@microservices,distributed-systems,case-studies
+outbox | Outbox and change data capture | microservices | transaction, message-queue | wal, exactly-once | outbox, transactional outbox, change data capture, CDC
+cqrs | CQRS and event sourcing | microservices | event-log, denormalization | eventual-consistency | CQRS, event sourcing, read model, materialized view
+timeout | Timeouts and deadlines | microservices | http-request, latency-bandwidth | retry-backoff, circuit-breaker | deadline propagation, ~timeout, read timeout, connect timeout
+retry-backoff | Retries, backoff and jitter | microservices | timeout, idempotency | circuit-breaker, metastable-failure | exponential backoff, jitter, retry storm
+circuit-breaker | Circuit breaker | microservices | timeout, retry-backoff | bulkhead, state-pattern | circuit breaker
+bulkhead | Bulkhead | microservices | thread-pool, connection-pool | circuit-breaker, load-shedding | bulkhead
+distributed-tracing | Distributed tracing | microservices | http-request | metrics-percentiles | distributed tracing, OpenTelemetry, trace ID, ~span
+deployment-strategies | Rolling, blue-green and canary releases | microservices | health-check, load-balancer | graceful-shutdown, expand-contract | canary, blue-green, rolling update, feature flag
+back-of-envelope | Back-of-envelope estimation | system-design | - | littles-law, latency-bandwidth | back-of-envelope, QPS
+scaling | Vertical and horizontal scaling | system-design | load-balancer | sharding, autoscaling, stateless | horizontal scaling, vertical scaling, scale out
+stateless | Stateless services | system-design | cookie-session, scaling | autoscaling | stateless, sticky session, sticky sessions
+autoscaling | Autoscaling | system-design | scaling, metrics-percentiles | load-shedding | autoscaling, autoscaler
+single-point-of-failure | Redundancy and single points of failure | system-design | scaling | failover, slo | single point of failure, redundancy, RPO@system-design,distributed-systems,storage-engines
+slo | SLI, SLO and error budget | system-design | metrics-percentiles | single-point-of-failure | SLO, SLI, SLA, error budget
+metrics-percentiles | Metrics, percentiles and histograms | system-design | - | tail-latency, slo | percentile, p99, histogram@system-design,microservices,distributed-systems, Prometheus
+littles-law | Queues and Little's law | system-design | - | thread-pool, tail-latency, backpressure | Little's law, utilization, queueing
+expand-contract | Changing a schema without downtime | system-design | transaction, deployment-strategies | api-versioning | expand and contract, dual write, backfill
+stream-processing | Stream processing and windows | system-design | event-log | exactly-once, count-min-sketch | stream processing, watermark, tumbling window, Flink
+fan-out | Fan-out on write and on read | case-studies | message-queue, cache-aside | hot-key | fan-out, fan-out on write, fanout
+id-generation | Unique ids | case-studies | clocks | sharding, encoding-base | Snowflake, UUID, UUIDv7
+encoding-base | Base62, Base64 and number encoding | case-studies | - | id-generation, serialization | Base62, base62, Base64, base64
+geohash | Finding nearby places | case-studies | db-index | tree-traversal, sharding | geohash, quadtree, geospatial index
+double-entry-ledger | Double-entry ledger | case-studies | transaction, idempotency | saga | double-entry, ledger
+operational-transform | Merging edits: OT and CRDT | case-studies | vector-clock | eventual-consistency | operational transformation, CRDT, CRDTs
+bloom-filter | Bloom filter | case-studies | hash-function | lsm-tree, count-min-sketch | Bloom filter, bloom filter
+count-min-sketch | Counting with sketches | case-studies | hash-function, bloom-filter | stream-processing | HyperLogLog, count-min sketch
+machine-learning-basics | Overfitting, precision and recall | llm-rag | - | rag-evaluation, training-loop | overfitting, F1 score, confusion matrix, bias-variance
+tokenization | Tokens and tokenizers | llm-rag | - | embedding, sampling | ~token, tokenizer, BPE, tokenization, byte pair encoding
+sampling | Temperature, top-k and top-p | llm-rag | softmax, tokenization | hallucination | top-p, top-k@llm-rag,llm-architecture,ai-tools, temperature@llm-rag,llm-architecture,ai-tools, nucleus sampling
+embedding | Embeddings and cosine similarity | llm-rag | tokenization | vector-search, attention | embedding, embeddings, cosine similarity
+vector-search | Vector search: HNSW and IVF | llm-rag | embedding | b-tree, hybrid-search | HNSW, vector database, IVF, vector index, approximate nearest neighbour
+rag | Retrieval-augmented generation | llm-rag | vector-search, context-window | chunking, hallucination | RAG, retrieval-augmented generation
+chunking | Chunking | llm-rag | rag, tokenization | embedding | chunking@llm-rag,ai-tools, chunk overlap, ~chunk
+hybrid-search | BM25, hybrid search and reranking | llm-rag | vector-search, inverted-index | rag | BM25, hybrid search, reranker, reranking, reciprocal rank fusion
+rag-evaluation | Evaluating LLM applications | llm-rag | rag, machine-learning-basics | hallucination | faithfulness, recall@k, MRR, NDCG, LLM judge, golden set
+hallucination | Hallucination | llm-rag | sampling | rag, rag-evaluation | hallucination, hallucinate
+context-window | Context window | llm-rag | tokenization | kv-cache, prompt-caching | context window, context length
+agent-loop | Agents and the tool loop | ai-tools | tool-calling | mcp, prompt-injection | agent loop, LangGraph, ReAct
+tool-calling | Tool calling and structured output | ai-tools | tokenization, serialization | agent-loop | tool calling, function calling, structured output, JSON Schema
+mcp | Model Context Protocol | ai-tools | tool-calling, message-framing | agent-loop | MCP, Model Context Protocol
+prompt-injection | Prompt injection | ai-tools | agent-loop | sql-injection, least-privilege | prompt injection
+prompt-caching | Prompt caching | ai-tools | kv-cache | context-window | prompt caching, prompt cache
+lora | Fine-tuning and LoRA | ai-tools | training-loop, matrix-rank | quantization | LoRA, QLoRA, fine-tuning
+quantization | Quantization | ai-tools | floating-point, embedding | gpu-limits, lora | quantization, GGUF, quantized, int8
+softmax | Softmax and cross-entropy | llm-architecture | - | attention, sampling, training-loop | softmax, cross-entropy, logits
+attention | Attention: Q, K and V | llm-architecture | embedding, softmax | multi-head-attention, kv-cache | self-attention, attention score, ~attention, causal mask
+multi-head-attention | Multi-head attention | llm-architecture | attention | kv-cache, transformer-block | multi-head attention, grouped-query attention, GQA
+positional-encoding | Position information and RoPE | llm-architecture | attention | context-window | RoPE, positional encoding, rotary
+transformer-block | Transformer block | llm-architecture | multi-head-attention, feed-forward | bert-masking, mixture-of-experts | transformer block, residual connection, layer norm, LayerNorm, RMSNorm
+feed-forward | Feed-forward layer | llm-architecture | softmax | mixture-of-experts | feed-forward, SwiGLU, GELU
+kv-cache | KV cache | llm-architecture | multi-head-attention | prompt-caching, continuous-batching | KV cache
+training-loop | Training loop and gradient descent | llm-architecture | softmax | lora, distributed-training | gradient descent, backpropagation, learning rate, AdamW
+bert-masking | BERT and masked language modelling | llm-architecture | transformer-block | training-loop, embedding | BERT, masked language modelling, masked language modeling
+mixture-of-experts | Mixture of experts | llm-architecture | feed-forward, softmax | gpu-limits | mixture of experts, MoE
+matrix-rank | Matrix multiplication and rank | llm-architecture | - | attention, lora | matrix multiplication, ~rank
+gpu-limits | What limits a GPU | llm-architecture | matrix-rank, memory-hierarchy | quantization, kv-cache | FlashAttention, memory bandwidth, VRAM
+continuous-batching | Continuous batching | llm-architecture | kv-cache | littles-law, speculative-decoding | continuous batching, vLLM, PagedAttention
+speculative-decoding | Speculative decoding | llm-architecture | kv-cache, sampling | continuous-batching | speculative decoding, draft model
+distributed-training | Training on many GPUs | llm-architecture | training-loop, gpu-limits | sharding | tensor parallelism, data parallelism, gradient checkpointing
+polymorphism | Interfaces and polymorphism | lld-patterns | - | composition, vtable | polymorphism, polymorphic, encapsulation@lld-patterns
+composition | Composition over inheritance | lld-patterns | polymorphism | decorator-pattern, strategy-pattern | composition over inheritance, ~composition, ~inheritance
+single-responsibility | Single responsibility | lld-patterns | polymorphism | open-closed, coupling | single responsibility, SRP
+open-closed | Open/closed principle | lld-patterns | polymorphism, single-responsibility | strategy-pattern | open/closed, OCP
+liskov | Liskov substitution | lld-patterns | polymorphism | interface-segregation | Liskov, LSP
+interface-segregation | Interface segregation | lld-patterns | liskov | dependency-inversion | interface segregation, ISP@lld-patterns
+dependency-inversion | Dependency inversion and injection | lld-patterns | interface-segregation, open-closed | factory-pattern | dependency injection, dependency inversion
+coupling | Coupling and cohesion | lld-patterns | single-responsibility | dependency-inversion | coupling, cohesion, Law of Demeter
+factory-pattern | Factory and builder | lld-patterns | polymorphism | singleton, dependency-inversion | factory method, abstract factory, ~factory, ~builder
+singleton | Singleton | lld-patterns | memory-ordering | dependency-inversion | singleton, double-checked locking
+strategy-pattern | Strategy | lld-patterns | composition, open-closed | state-pattern | ~strategy, strategy pattern
+state-pattern | State machine and state pattern | lld-patterns | strategy-pattern | circuit-breaker | state machine, state pattern
+observer-pattern | Observer and publish/subscribe | lld-patterns | polymorphism | message-queue | ~observer, observer pattern, pub/sub, publish/subscribe
+decorator-pattern | Decorator, adapter, proxy and facade | lld-patterns | composition | closure | ~decorator, ~adapter, ~facade, decorator pattern
+command-pattern | Command and undo | lld-patterns | polymorphism | message-queue | ~command, command pattern
+cpu-pipeline | Pipeline and branch prediction | cpu-memory | - | speculative-execution, simd | branch prediction, branch predictor, out-of-order, mispredict
+memory-hierarchy | Memory hierarchy | cpu-memory | - | cache-line, latency-bandwidth | memory hierarchy, L1 cache, DRAM
+cache-line | Cache line and locality | cpu-memory | memory-hierarchy | false-sharing, cache-mapping | cache line, spatial locality, temporal locality
+cache-mapping | Set-associative caches | cpu-memory | cache-line | lru | set associative, direct mapped, associativity, conflict miss
+cache-coherence | Cache coherence and MESI | cpu-memory | cache-line | false-sharing, memory-ordering | MESI, cache coherence
+false-sharing | False sharing | cpu-memory | cache-coherence | sharded-counter | false sharing
+virtual-memory | Virtual memory and the TLB | cpu-memory | memory-hierarchy | page-fault, process | virtual memory, TLB, page table, address space
+page-fault | Page faults | cpu-memory | virtual-memory | copy-on-write, page-cache | page fault, demand paging
+copy-on-write | Copy-on-write | cpu-memory | page-fault | process, persistence-redis | copy-on-write, copy on write
+speculative-execution | Speculative execution and Spectre | cpu-memory | cpu-pipeline, cache-line | - | Spectre, Meltdown, speculative execution
+simd | SIMD and vectorization | cpu-memory | cpu-pipeline, cache-line | struct-of-arrays | SIMD, AVX2, vectorization@cpu-memory,c-cpp,python
+struct-of-arrays | Data layout: AoS and SoA | cpu-memory | cache-line | columnar-storage, struct-padding | structure of arrays, struct of arrays, data layout
+numa | NUMA and hyper-threads | cpu-memory | memory-hierarchy | context-switch | NUMA, hyper-threading
+floating-point | Floating point | cpu-memory | - | quantization | floating point, floating-point, IEEE 754
+cache-aside | Cache-aside and write strategies | caching | memory-hierarchy | cache-invalidation, cache-stampede | cache-aside, cache aside, read-through, write-through@caching,system-design, write-behind
+cache-invalidation | Cache invalidation | caching | cache-aside, race-condition | dns-ttl, outbox | cache invalidation, stale data
+cache-stampede | Cache stampede | caching | cache-aside | hot-key, metastable-failure | cache stampede, thundering herd, dogpile, single flight, singleflight
+hot-key | Hot keys and cache avalanche | caching | cache-aside, sharding | cache-stampede | hot key, cache avalanche, cache penetration
+lru | LRU, LFU and eviction | caching | hash-table, linked-list | cache-mapping, buffer-pool | LRU, LFU, eviction policy
+redis-structures | Redis data structures and event loop | caching | event-loop, hash-table | skip-list | Redis@caching,system-design,case-studies,distributed-systems,concurrency, sorted set
+persistence-redis | Redis persistence: RDB and AOF | caching | redis-structures, copy-on-write | wal | AOF, RDB@caching
+page-cache | Page cache and fsync | storage-engines | page-fault, system-call | wal, buffer-pool | page cache, fsync, dirty page
+disk-io | Random and sequential I/O | storage-engines | - | page-cache, lsm-tree | sequential write, random read, IOPS, SSD
+buffer-pool | Buffer pool | storage-engines | page-cache | lru | buffer pool, shared_buffers
+wal | Write-ahead log | storage-engines | page-cache, transaction | replication, persistence-redis | write-ahead log, WAL
+b-tree | B+ tree | storage-engines | binary-search, disk-io | db-index, lsm-tree | B+ tree, B-tree, page split
+lsm-tree | LSM tree | storage-engines | disk-io, wal, bloom-filter | b-tree, compaction | LSM tree, LSM, SSTable, memtable
+compaction | Compaction and amplification | storage-engines | lsm-tree | mvcc | compaction, write amplification, read amplification, tombstone
+mvcc | MVCC | storage-engines | isolation-levels | copy-on-write, compaction | MVCC, VACUUM, row version, dead tuple
+columnar-storage | Row and column storage | storage-engines | disk-io | struct-of-arrays | column store, columnar, Parquet, column storage
+inverted-index | Inverted index | storage-engines | hash-table | hybrid-search, trie | inverted index, full-text search, posting list
+erasure-coding | Erasure coding and checksums | storage-engines | hash-function | replication | erasure coding, checksum
+thread | Threads | concurrency | process | coroutine, context-switch | ~thread, OS thread
+system-call | System call | concurrency | process | context-switch, epoll | system call, syscall, user mode, kernel mode
+cpu-scheduler | CPU scheduler | concurrency | thread | context-switch, load-average | CPU scheduler, time slice, preemption, EEVDF, CFS
+context-switch | Context switch | concurrency | thread, system-call | cpu-scheduler | context switch
+race-condition | Race condition | concurrency | thread | mutex, optimistic-locking | race condition, data race, critical section, check-then-act
+mutex | Mutex and futex | concurrency | race-condition | compare-and-swap, deadlock | mutex, futex, spinlock, mutual exclusion
+condition-variable | Condition variable and semaphore | concurrency | mutex | producer-consumer | condition variable, semaphore, spurious wakeup, monitor@concurrency,java
+producer-consumer | Producer and consumer | concurrency | condition-variable, queue-stack | backpressure, message-queue | bounded queue, producer-consumer, blocking queue
+read-write-lock | Readers-writer lock | concurrency | mutex | mvcc | read-write lock, readers-writer lock, reader-writer lock, ReadWriteLock
+deadlock | Deadlock | concurrency | mutex | lock-ordering-livelock, two-phase-commit | deadlock, lock ordering
+lock-ordering-livelock | Livelock, starvation and priority inversion | concurrency | deadlock | cpu-scheduler | livelock, starvation, priority inversion, lock convoy
+memory-ordering | Memory ordering | concurrency | cache-coherence, race-condition | compare-and-swap | memory barrier, memory ordering, happens-before, volatile, acquire and release, memory model
+compare-and-swap | Compare-and-swap | concurrency | mutex, memory-ordering | aba-problem, optimistic-locking | compare-and-swap, CAS, atomic operation, lock-free
+aba-problem | ABA problem | concurrency | compare-and-swap | garbage-collection | ABA problem, hazard pointer
+sharded-counter | Sharded counters | concurrency | compare-and-swap, false-sharing | sharding | LongAdder, sharded counter, lock striping
+thread-pool | Thread pool | concurrency | thread, producer-consumer | littles-law, bulkhead | thread pool, worker pool
+epoll | Blocking I/O and epoll | concurrency | socket, system-call | event-loop | epoll, io_uring, non-blocking I/O
+event-loop | Event loop | concurrency | epoll | coroutine, async-await | event loop
+coroutine | Coroutines and green threads | concurrency | thread, generator | async-await, virtual-thread | coroutine, goroutine, green thread
+async-await | async and await | concurrency | coroutine, event-loop | thread-pool | async/await, async function
+actor-channel | Actors and channels | concurrency | producer-consumer | coroutine | actor model, ~channel, ~actor
+backpressure | Backpressure | concurrency | producer-consumer, littles-law | flow-control, load-shedding | backpressure
+clocks | Clocks and time | distributed-systems | - | vector-clock, id-generation | clock skew, NTP, monotonic clock, wall clock
+vector-clock | Lamport and vector clocks | distributed-systems | clocks | eventual-consistency | Lamport clock, vector clock, logical clock, version vector
+failure-detection | Failure detection and gossip | distributed-systems | timeout | failover, health-check | heartbeat, gossip, failure detector
+replication | Replication | distributed-systems | wal | failover, quorum | replication lag, read replica, asynchronous replication, synchronous replication
+failover | Failover and split brain | distributed-systems | replication, failure-detection | lease-fencing | failover, split brain, split-brain
+quorum | Quorum | distributed-systems | replication | raft, eventual-consistency | quorum
+eventual-consistency | Eventual consistency | distributed-systems | replication | quorum, cap-theorem | eventual consistency, eventually consistent, read-your-writes, read your own writes
+linearizability | Linearizability and consistency models | distributed-systems | eventual-consistency | isolation-levels, raft | linearizability, linearizable, strong consistency, causal consistency
+cap-theorem | CAP and PACELC | distributed-systems | linearizability | quorum | CAP theorem, PACELC, network partition
+raft | Consensus and Raft | distributed-systems | quorum, replication | lease-fencing, linearizability | Raft, consensus, Paxos, leader election
+lease-fencing | Distributed locks, leases and fencing | distributed-systems | raft, mutex | optimistic-locking | fencing token, distributed lock, ~lease
+sharding | Sharding and partitioning | distributed-systems | db-index, replication | consistent-hashing, hot-key | sharding, shard, shard key, partition key
+consistent-hashing | Consistent hashing | distributed-systems | hash-function, sharding | load-balancer | consistent hashing, hash ring, virtual node
+two-phase-commit | Two-phase commit | distributed-systems | transaction, failure-detection | saga | two-phase commit, 2PC
+exactly-once | Delivery guarantees and exactly once | distributed-systems | idempotency, message-queue | outbox | exactly once, exactly-once, at least once, at-least-once
+rate-limiting | Rate limiting | distributed-systems | - | load-shedding, api-gateway | rate limiter, rate limiting, token bucket, leaky bucket, rate limit
+load-shedding | Load shedding | distributed-systems | littles-law, rate-limiting | circuit-breaker, autoscaling | load shedding, shed load
+tail-latency | Tail latency and hedged requests | distributed-systems | metrics-percentiles | littles-law, timeout | tail latency, hedged request
+metastable-failure | Metastable failure | distributed-systems | retry-backoff, cache-stampede | load-shedding | metastable, cascading failure
+multi-region | More than one region | distributed-systems | failover, eventual-consistency | anycast-cdn, cap-theorem | multi-region, active-active, active-passive
+bytecode | Bytecode and interpreters | python | - | jit | bytecode
+python-names | Names, references and mutability | python | - | pointer, closure | mutable default, ~mutable, object identity
+reference-counting | Reference counting | python | python-names | garbage-collection, smart-pointer | reference counting, reference count, refcount
+gil | The GIL | python | reference-counting, thread | multiprocessing | GIL, free threading, free-threaded
+multiprocessing | Multiprocessing | python | gil, process | serialization | multiprocessing, pickling, pickle
+closure | Closures and decorators | python | python-names | decorator-pattern | closure, late binding, decorator@python
+generator | Iterators and generators | python | closure | coroutine | generator@python,concurrency,java, lazy evaluation, ~iterator, yield
+dynamic-array | Dynamic array | python | cache-line | hash-table | dynamic array, amortized, amortised
+jit | JIT compilation | java | bytecode | cpu-pipeline, vtable | JIT, JIT compiler, escape analysis, inlining
+garbage-collection | Garbage collection | java | heap-memory | reference-counting, gc-pause | garbage collection, garbage collector, mark and sweep, GC root
+gc-pause | Generational GC and pauses | java | garbage-collection | tail-latency | young generation, G1@java, ZGC, stop-the-world, stop the world, safepoint
+memory-leak | Memory leaks | java | garbage-collection | oom-killer | memory leak, WeakReference, heap dump
+equals-hashcode | equals and hashCode | java | hash-table | python-names | hashCode, equals contract
+concurrent-hash-map | Concurrent hash map | java | hash-table, mutex, compare-and-swap | sharded-counter | ConcurrentHashMap
+virtual-thread | Virtual threads | java | coroutine, thread-pool | structured-concurrency | virtual thread, virtual threads
+structured-concurrency | Structured concurrency and cancellation | java | async-await | timeout | structured concurrency, cancellation@java,concurrency,python,microservices,api-design,c-cpp, StructuredTaskScope
+generics | Generics and templates | java | polymorphism | vtable | generics, type erasure, wildcard@java, template@c-cpp
+stream-pipeline | Lazy pipelines: map, filter, reduce | java | closure, generator | stream-processing | parallel stream@java, Stream API
+dependency-container | Dependency injection containers | java | dependency-inversion | decorator-pattern | Spring bean, @Transactional, ~IoC
+compile-link | Compiling and linking | c-cpp | - | bytecode | linker, object file, shared library@c-cpp,linux,python,java,containers, static library
+pointer | Pointers | c-cpp | virtual-memory | python-names, smart-pointer | ~pointer, dangling pointer, null pointer
+stack-memory | Call stack | c-cpp | pointer | recursion, heap-memory | stack frame, call stack, stack overflow
+heap-memory | Heap memory and malloc | c-cpp | stack-memory, virtual-memory | memory-bugs, garbage-collection | malloc, ~heap, memory allocator, ~heap memory
+struct-padding | Alignment and padding | c-cpp | pointer, cache-line | struct-of-arrays | struct padding, ~padding, alignment@c-cpp,cpu-memory, endianness
+memory-bugs | Use-after-free and buffer overflow | c-cpp | heap-memory, pointer | undefined-behaviour | use-after-free, use after free, buffer overflow, double free, AddressSanitizer
+undefined-behaviour | Undefined behaviour | c-cpp | compile-link, pointer | memory-bugs | undefined behaviour, undefined behavior
+raii | RAII and deterministic cleanup | c-cpp | stack-memory | smart-pointer | RAII, destructor, ~copy constructor, try-with-resources
+smart-pointer | Smart pointers and ownership | c-cpp | raii, heap-memory | reference-counting, move-semantics | smart pointer, shared_ptr, unique_ptr, weak_ptr
+move-semantics | Copy and move | c-cpp | raii | smart-pointer, python-names | move semantics, move constructor, shallow copy, deep copy, rvalue
+vtable | Virtual calls and the vtable | c-cpp | polymorphism, pointer | jit | vtable, virtual function, dynamic dispatch
+namespaces | Linux namespaces | containers | process | cgroup, container-image | PID namespace, network namespace, mount namespace, user namespace, ~namespace
+cgroup | cgroups and resource limits | containers | process, cpu-scheduler | oom-killer, cpu-throttling | cgroup, cgroups, memory limit
+cpu-throttling | CPU throttling | containers | cgroup | tail-latency | CPU limit, throttling@containers,microservices,concurrency, cpu.max
+container-image | Images and layers | containers | hash-function, overlayfs | build-cache | image layer, container image, image manifest, ~digest
+overlayfs | overlayfs | containers | file-descriptor, namespaces | copy-on-write | overlayfs, copy-up, whiteout
+build-cache | Dockerfile and build cache | containers | container-image | - | Dockerfile, build cache, multi-stage build
+container-network | Container networking | containers | namespaces, nat | overlay-network, service-discovery | veth, ~bridge, published port
+graceful-shutdown | Graceful shutdown and PID 1 | containers | signals, health-check | deployment-strategies | PID 1, graceful shutdown, tini
+kubernetes-basics | Kubernetes: pods and the control loop | containers | cgroup, health-check, deployment-strategies | service-discovery | Kubernetes, ~Pod, kubelet, control plane
+big-o | Big O and cost | dsa | - | dynamic-array | Big O, time complexity, space complexity, O(n log n)
+hash-function | Hash functions | dsa | - | hash-table, password-hashing | hash function, SHA-256, collision
+hash-table | Hash table | dsa | hash-function, dynamic-array | equals-hashcode, concurrent-hash-map | hash table, hash map, HashMap, load factor, open addressing
+prefix-sum | Prefix sums | dsa | big-o | fenwick-segment-tree | prefix sum, prefix sums, difference array
+two-pointers | Two pointers and sliding window | dsa | big-o | binary-search | two pointers@dsa, sliding window@dsa
+binary-search | Binary search | dsa | big-o | b-tree | binary search
+linked-list | Linked list | dsa | pointer, big-o | lru | linked list, doubly linked list
+queue-stack | Stack, queue and ring buffer | dsa | dynamic-array, linked-list | monotonic-stack, producer-consumer | ring buffer, circular buffer, deque
+monotonic-stack | Monotonic stack | dsa | queue-stack | two-pointers | monotonic stack, monotonic deque
+recursion | Recursion and backtracking | dsa | stack-memory | dynamic-programming, tree-traversal | recursion, backtracking, recursive
+tree-traversal | Trees and binary search trees | dsa | recursion, binary-search | b-tree | binary search tree, red-black tree, in-order, inorder
+trie | Trie | dsa | tree-traversal, hash-table | inverted-index | trie=
+heap-structure | Heap and priority queue | dsa | tree-traversal, dynamic-array | dijkstra | priority queue, min-heap, max-heap, binary heap, ~heap, heapq
+skip-list | Skip list | dsa | linked-list, binary-search | redis-structures | skip list, skiplist
+graph-search | BFS and DFS | dsa | queue-stack, recursion | topological-sort, dijkstra | BFS, DFS, breadth-first search, depth-first search
+topological-sort | Topological sort | dsa | graph-search | deadlock | topological sort, topological order, DAG
+union-find | Union-find | dsa | tree-traversal | graph-search | union-find, disjoint set
+dijkstra | Shortest paths | dsa | graph-search, heap-structure | routing | Dijkstra, Bellman-Ford, shortest path
+dynamic-programming | Dynamic programming | dsa | recursion | greedy-intervals | dynamic programming, memoization, memoisation
+greedy-intervals | Greedy choices and intervals | dsa | big-o, heap-structure | dynamic-programming | greedy
+fenwick-segment-tree | Fenwick and segment trees | dsa | prefix-sum, tree-traversal | - | Fenwick tree, segment tree
+bit-manipulation | Bits | dsa | - | bloom-filter, ip-subnet | bitmask, XOR, two's complement
+sorting | Sorting and external sort | dsa | recursion, big-o | join-algorithms, lsm-tree | merge sort, quicksort, external sort, Timsort

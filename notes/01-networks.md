@@ -504,7 +504,7 @@ Host A is `10.1.1.10/25` and host B is `10.1.1.200/25`. The block size is 128. A
 ```real
 Where: The address plan of a growing online school. Every VPC, office and Kubernetes cluster gets its own block out of `10.0.0.0/8`, written in one shared table, so that any two networks can be joined later.
 Problem: The Kubernetes cluster stops scaling on exam day. Nodes have free CPU, but new pods stay in `ContainerCreating` with an error such as "failed to assign an IP address". Each pod takes an address from the subnet, and the `/24` is used up.
-Fix: Plan for pods, not only for servers: 40 nodes with 30 pods each need more than 1,200 addresses, so take a `/20`. For the running cluster, add a second address range to the VPC and new subnets, because an existing cloud subnet normally cannot be resized.
+Fix: Plan for pods, not only for servers: 40 nodes with 30 pods each need more than 1,200 addresses, so take a `/20`. For the running cluster, add a second address range to the VPC and new subnets, because AWS cannot resize an existing subnet (Google Cloud can make one larger).
 Story: Slack wrote that managing address ranges over hundreds of AWS accounts became a nightmare, and that VPCs with overlapping ranges could not be peered. The new design uses shared VPCs, with ranges that all fall inside `10.0.0.0/8` and do not overlap. | https://slack.engineering/building-the-next-evolution-of-cloud-networks-at-slack/
 ```
 
@@ -2388,7 +2388,7 @@ I would use a layer 3 switch to route between VLANs inside a building or data ce
 
 Each step removes one part of the path, so I do not have to guess.
 ? {1-2} What happens if two devices on the same network have the same IP address?
-! Both answer ARP requests for that address, so other hosts store whichever MAC they heard last. Traffic goes sometimes to one device and sometimes to the other. Users see connections that drop or work only from some machines. Many systems check for this when they take an address, and show an "IP conflict" warning.
+! Both answer ARP requests for that address, so each host stores one of the two MAC addresses, depending on which answer it accepted. Traffic goes sometimes to one device and sometimes to the other. Users see connections that drop or work only from some machines. Many systems check for this when they take an address, and show an "IP conflict" warning.
 
 To find it, I run `arping` for the address and see if two MACs reply, or look at the ARP table on the router over time. The switch's MAC table then shows which port each device uses.
 

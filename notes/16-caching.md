@@ -2029,7 +2029,7 @@ Client A -> Storage: write with 33
 Storage --> Client A: refused, 34 was seen
 ```
 
-In SQL this is one condition: `UPDATE files SET ..., fence = 34 WHERE id = 7 AND fence < 34`.
+In SQL this is one condition: `UPDATE files SET ..., fence = 34 WHERE id = 7 AND fence <= 34`. The `<=` matters: the owner of number 34 may write more than once.
 
 **Problem 2: failover.** A gets the lock on the primary. The primary dies before the replica knows it. The replica becomes primary, and B gets the same lock. Two owners, without any slow process.
 
@@ -2634,7 +2634,7 @@ ZREVRANK  board:2026-w52 player:42        # my rank, starts at 0
 ```
 
 - Since Redis 6.2 the documentation prefers `ZRANGE board:2026-w52 0 9 REV WITHSCORES` for the first query. The old form still works.
-- In SQL, a rank means counting all better players, slow at 10 million. The skip list stores distances, so a rank is O(log n), about 23 steps.
+- In SQL, a rank means counting all better players, slow at 10 million. The skip list stores distances, so a rank is O(log n): some dozens of steps, not millions.
 - **Memory**: about 100 bytes per player, 1 GB.
 - **Each week its own key**, with a TTL of some weeks. No reset job needed.
 - **Equal scores** are ordered by name of the member. If the earlier one should win, add a fraction to the score that gets **smaller** as time passes, for example (seconds left in the week) / 604,800, which stays below 1 after the first second. Scores are doubles with about 15 to 16 exact digits, so very large scores leave no room for the fraction.

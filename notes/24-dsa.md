@@ -2945,7 +2945,7 @@ Here n points have about n²/2 edges. Prim costs O(n²). Kruskal would have to s
 Compare the marked line with Dijkstra. Dijkstra stores the distance **from the start**, Prim the distance **to the tree**. That is the only difference.
 
 ## Traps
-- **Negative costs with Dijkstra.** The result is wrong, and no error tells you.
+- **Negative costs with Dijkstra.** The result can be wrong, and no error tells you.
 - **No check for old entries.** The answer stays right, but nodes are worked on again and again.
 - **Marking a node as finished when it is pushed.** In BFS that is right. In Dijkstra a better way can still come. It is final only when it is **taken**.
 - **Overflow.** `Integer.MAX_VALUE + cost` is negative. Use `long`, or test for infinity first.

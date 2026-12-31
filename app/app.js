@@ -1,6 +1,6 @@
 (function () {
   const T = window.TOPICS, KEY = 'interview-prep', $ = (s, r) => (r || document).querySelector(s), main = $('#main'), nav = $('#nav');
-  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, solved: {}, tests: [] }, load());
+  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, solved: {}, known: {}, tests: [] }, load());
   let timer = null, keys = null, level = 'all', hot = false, started = false;
   const calm = !window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -44,6 +44,13 @@
   const uniq = ps => ps.filter((p, i) => ps.findIndex(q => q.id === p.id) === i);
   const ALL = uniq(GROUPS.flatMap(([id]) => T.find(t => t.id === id).lessons.flatMap(l => l.problems || [])));
   const solved = ps => ps.filter(p => S.solved[p.id]).length;
+  // Concepts: a net of short pages. "needs" says what a concept builds on; "deeper" is the same link read backwards.
+  const C = window.CONCEPTS || {}, CIDS = Object.keys(C).filter(id => C[id].s);
+  for (const id in C) C[id].deeper = [];
+  for (const id in C) C[id].needs.forEach(n => C[n].deeper.push(id));
+  for (const id in C) C[id].see = C[id].see.filter(x => !C[id].needs.includes(x) && !C[id].deeper.includes(x));
+  const czone = id => zone(T.find(t => t.id === C[id].t)), known = ids => ids.filter(id => S.known[id]).length;
+  const inTopic = t => CIDS.filter(id => C[id].t === t.id);
   const zone = t => (MAP.find(m => m[2].includes(t.id)) || ['whole'])[0];
   const pct = t => Math.round(readCount(t) / t.lessons.length * 100);
   const minutes = (t, left) => t.lessons.reduce((n, l, i) => n + (left && S.read[t.id + '/' + i] ? 0 : l.minutes), 0);
@@ -54,7 +61,7 @@
     const item = (h, k, i, l, z) => `<a class="item" href="${h}" data-k="${k}"${z ? ` data-zone="${z}"` : ''}>${ic(i)}<span>${l}</span><span class="n"></span></a>`;
     nav.innerHTML = `<a class="brand" href="#/">${LOGO}<span>Learning Systems</span></a><div class="menu">` + item('#/', '', 'house', 'Home') +
       PLAN.map(([name, ts]) => { const [wk, about] = name.split(': '); return `<details class="wk"><summary>${ic('chevron-right')}<span><b>${cap(about)}</b><small>${wk}</small></span><span class="n"></span></summary><div>${ts.map(t => item('#/t/' + t.id, t.id, t.id, esc(short(t)), zone(t))).join('')}</div></details>`; }).join('') +
-      '<h2>Practice</h2>' + item('#/problems', 'problems', 'list-checks', 'Coding problems') + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
+      '<h2>Explore</h2>' + item('#/map', 'map', 'waypoints', 'Concept map') + '<h2>Practice</h2>' + item('#/problems', 'problems', 'list-checks', 'Coding problems') + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
   }
   const cap = s => s[0].toUpperCase() + s.slice(1);
   function drawNav(cur) {
@@ -67,7 +74,7 @@
         const p = pct(t), v = $('.v', n); a.classList.toggle('full', p === 100);
         if (!v) n.innerHTML = ring(p) + ic('check') + '<span class="sr"></span>'; else { v.style.strokeDashoffset = 100 - p; p ? v.removeAttribute('opacity') : v.setAttribute('opacity', 0); }
         $('.sr', n).textContent = `${readCount(t)} of ${t.lessons.length} lessons read`; a.title = $('.sr', n).textContent;
-      } else n.textContent = k === 'problems' ? solved(ALL) + '/' + ALL.length : k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
+      } else n.textContent = k === 'map' ? known(CIDS) + '/' + CIDS.length : k === 'problems' ? solved(ALL) + '/' + ALL.length : k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
     });
     nav.querySelectorAll('.wk').forEach((d, i) => {
       const ts = PLAN[i][1], n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0);
@@ -98,14 +105,15 @@
       PLAN.map(([name, ts]) => {
         const [wk, about] = name.split(': '), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0), rest = ts.reduce((a, t) => a + minutes(t, true), 0), now = next && ts.includes(next[0]);
         return `<li class="${n === m ? 'full' : now ? 'now' : ''}"><i class="dot">${n === m ? ic('check') : ''}</i><div class="wk1"><small>${wk}</small><h3>${cap(about)}</h3></div><p class="chips">${ts.map(t => { const q = S.quiz[t.id]; return `<a class="chip" data-zone="${zone(t)}" href="#/t/${t.id}">${ic(t.id)}${esc(short(t))}${q ? `<small>quiz ${q.best}/${q.total}</small>` : ''}</a>`; }).join('')}</p><p class="wr"><b>${rest ? hours(rest) + (n ? ' left' : '') : 'All read'}</b><span>${n} of ${m} lessons</span></p></li>`;
-      }).join('') + `</ol><h2 class="big">Practice</h2><div class="trio four">
+      }).join('') + `</ol><h2 class="big">Explore and practice</h2><div class="trio four">
+      <a class="pcard wide" data-zone="whole" href="#/map"><span class="tile">${ic('waypoints')}</span><b>Concept map</b><span>Every important idea as one graph. Open a concept, see what it builds on, and go as deep as you like, with code in five languages.</span><em>${known(CIDS)} of ${CIDS.length} understood</em></a>
       <a class="pcard" data-zone="code" href="#/problems"><span class="tile">${ic('list-checks')}</span><b>Coding problems</b><span>LeetCode problems by pattern, with the key idea of each.</span><em>${solved(ALL)} of ${ALL.length} solved</em></a>
       <a class="pcard" data-zone="data" href="#/lab/0"><span class="tile">${ic('table')}</span><b>SQL lab</b><span>Write real queries against a small shop database in your browser.</span><em>${Object.keys(S.sql).length} of ${LAB.tasks.length} tasks solved</em></a>
       <a class="pcard" data-zone="svc" href="#/test"><span class="tile">${ic('timer')}</span><b>Mock test</b><span>Mixed questions, one minute each, answers at the end.</span><em>${last ? `Last result: ${last.score} of ${last.total} on ${esc(last.date)}` : 'Not taken yet'}</em></a>
       <a class="pcard" data-zone="ai" href="#/mistakes"><span class="tile">${ic('rotate-ccw')}</span><b>My mistakes</b><span>Questions you got wrong, until you answer them correctly.</span><em>${wrong ? plural(wrong, 'question') + ' to review' : 'Nothing to review'}</em></a></div>`;
   }
 
-  const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
+  const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/concepts', 'Concepts', inTopic(t).length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
   const head = (t, tab) => `<header class="mini"><span class="tile">${ic(t.id)}</span><h1 class="small">${esc(t.title)}</h1></header>${tabs(t, tab)}`;
 
   // One row per problem. home: where a task lives that is not on LeetCode.
@@ -169,7 +177,7 @@
     const b = $('#mark'), lab = () => { const r = !!S.read[k]; b.innerHTML = ic(r ? 'circle-check' : 'check') + (r ? 'Read. Mark as unread' : 'Mark as read'); b.classList.toggle('on', r); $('.isread').hidden = !r; };
     VIZ.mount(main); lessonProbs(t, l);
     if (isMock(l)) hideAnswers();
-    langTabs(); contents(); stories(); tools();
+    langTabs(); contents(); stories(); tools(); lessonConcepts(k); keywords($('.read'), t.id);
     lab();
     b.onclick = () => { S.read[k] ? delete S.read[k] : S.read[k] = 1; save(); lab(); drawNav(t.id); };
     $('#next').onclick = () => { S.read[k] = 1; save(); };
@@ -243,6 +251,170 @@
       while (p.nextElementSibling && !isQ(p.nextElementSibling) && !isWeak(p.nextElementSibling) && !/^H\d$/.test(p.nextElementSibling.tagName) && !p.nextElementSibling.classList.contains('foot')) a.append(p.nextElementSibling);
       d.append(a); p.replaceWith(d);
     });
+  }
+
+
+  // ---------- Concepts ----------
+  // Pages are large, so each topic has its own file, which is loaded at the first visit. A script tag also works without a server.
+  const files = {};
+  const pages = t => files[t] || (files[t] = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'app/c/' + t + '.js'; s.onload = () => ok(window.PAGES[t]); s.onerror = () => { delete files[t]; no(new Error('missing')); }; document.head.append(s); }));
+  const clink = (id, cls) => `<a class="${cls || 'cn'}${S.known[id] ? ' known' : ''}" data-zone="${czone(id)}" data-c="${id}" href="#/c/${id}">${S.known[id] ? ic('check') + '<span class="sr">Understood: </span>' : ''}<span>${esc(C[id].n)}</span></a>`;
+  const ccard = id => `<a class="ccard" data-zone="${czone(id)}" href="#/c/${id}"><b>${esc(C[id].n)}${S.known[id] ? ic('circle-check') : ''}</b><span>${C[id].s.replace(/<a [^>]*>|<\/a>/g, '')}</span></a>`;
+  const live = ids => ids.filter(id => C[id].s);
+  let trail = [];
+
+  // Turns known words in a text into links: once per section, and not again in the section right after it. More exact words win, and words of the own topic win over general ones.
+  const matchers = {};
+  function matcher(t) {
+    if (matchers[t]) return matchers[t];
+    const m = new Map(), add = x => { if (x[1] && !C[x[1]].s) return; const k = x[0].toLowerCase(); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); };
+    (WORDS.by[t] || []).forEach(add); WORDS.all.forEach(add);
+    const re = [...m.keys()].sort((a, b) => b.length - a.length).map(w => w.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|');
+    return matchers[t] = { m, re: re && new RegExp('(?<![\\w/.-])(' + re + ')(s|es)?(?![\\w/-]|\\.\\w)', 'gi') };
+  }
+  function keywords(root, topic, self) {
+    const { m, re } = matcher(topic); if (!root || !re) return;
+    const fits = (x, [w]) => /[A-Z]/.test(w) ? x === w : x.slice(1) === w.slice(1);
+    let seen = new Set(self ? [self] : []), old = new Set();
+    (function walk(el) {
+      for (const n of [...el.childNodes]) {
+        if (n.nodeType === 1) {
+          if (n.matches('h2')) { old = seen; seen = new Set(self ? [self] : []); continue; }
+          if (n.matches('a.kw')) { seen.add(n.getAttribute('href').slice(4)); continue; }
+          if (!n.matches('a,button,code,pre,h1,h3,h4,th,summary,svg,.probs,.plist,.toc,.foot,.viz,.diagram,.dg,.code,.langs,.out,.lh,.near,.ccards')) walk(n);
+        } else if (n.nodeType === 3 && n.data.length > 2) {
+          const s = n.data; let at = 0, f = null, x; re.lastIndex = 0;
+          while ((x = re.exec(s))) {
+            const hit = (m.get(x[1].toLowerCase()) || []).find(w => fits(x[1], w) && !(w[2] && x[2])); if (!hit || !hit[1] || seen.has(hit[1]) || old.has(hit[1])) continue; // hit[1] is null: here the word means something else
+            seen.add(hit[1]); f = f || document.createDocumentFragment();
+            const a = document.createElement('a'); a.className = 'kw'; a.href = '#/c/' + hit[1]; a.textContent = x[0];
+            f.append(s.slice(at, x.index), a); at = x.index + x[0].length;
+          }
+          if (f) { f.append(s.slice(at)); n.replaceWith(f); }
+        }
+      }
+    })(root);
+  }
+
+  // A click on a word opens this panel beside the text. From here you can go on to the next concept, or open the full page.
+  const peekBox = $('#peek');
+  function peek(id, back) {
+    const c = C[id], t = T.find(x => x.id === c.t), row = (l, ids) => ids.length ? `<h3>${l}</h3><p class="cns">${ids.map(i => clink(i)).join('')}</p>` : '';
+    peekBox.dataset.zone = czone(id); peekBox.setAttribute('aria-label', c.n);
+    peekBox.innerHTML = `<header>${back.length ? `<button type="button" class="icon pb" aria-label="Back to ${esc(C[back[back.length - 1]].n)}">${ic('arrow-left')}</button>` : ''}<small>${esc(short(t))}</small><button type="button" class="icon px" aria-label="Close">${ic('x')}</button></header>
+      <div class="pbody"><h2 tabindex="-1">${esc(c.n)}</h2><p class="pshort">${c.s}</p><div class="ptext">${c.p}</div><a class="btn primary" href="#/c/${id}">Go in depth${ic('arrow-right')}</a><p class="mut">${c.m} min, with a worked example and code in five languages</p>
+      ${row('Builds on', live(c.needs))}${row('Go deeper', live(c.deeper))}${row('See also', live(c.see))}</div>`;
+    keywords($('.ptext', peekBox), c.t, id);
+    const go = $('.primary', peekBox); go.onclick = () => { trail = trail.concat(back.map(i => ({ h: '#/c/' + i, n: C[i].n }))); };
+    if ($('.pb', peekBox)) $('.pb', peekBox).onclick = () => peek(back[back.length - 1], back.slice(0, -1));
+    $('.px', peekBox).onclick = () => peekBox.close();
+    peekBox.querySelectorAll('.cn,.kw').forEach(a => { a.onclick = e => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); e.stopPropagation(); peek(a.getAttribute('href').slice(4), back.concat(id)); }; });
+    if (!peekBox.open) peekBox.showModal(); $('.pbody', peekBox).scrollTop = 0; $('h2', peekBox).focus({ preventScroll: true });
+  }
+  document.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('#main a.kw, #main a.gn'); if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    const id = a.getAttribute('href').slice(4); if (!C[id] || !C[id].s) return;
+    e.preventDefault(); peek(id, []);
+  });
+
+  // The graph around one concept: what it builds on, the concept, what builds on it
+  function nearGraph(id) {
+    const c = C[id], col = (k, l, ids) => `<div class="ncol ${k}"><h3>${l}</h3>${ids.length ? ids.map(i => clink(i)).join('') : `<p>${k === 'nl' ? 'Nothing. You can start here.' : 'This is the last step on this path.'}</p>`}</div>`;
+    return `<section class="near" aria-label="Neighbours of this concept"><svg aria-hidden="true"></svg>${col('nl', 'Builds on', live(c.needs))}<div class="ncol nm"><b class="cn me">${esc(c.n)}</b></div>${col('nr', 'Go deeper', live(c.deeper))}${live(c.see).length ? `<div class="nsee"><h3>See also</h3>${live(c.see).map(i => clink(i)).join('')}</div>` : ''}</section>`;
+  }
+  function wires(box) {
+    const svg = $('svg', box), me = $('.me', box);
+    const draw = () => {
+      const o = box.getBoundingClientRect(), m = me.getBoundingClientRect(), my = m.top - o.top + m.height / 2; if (!o.width) return;
+      svg.setAttribute('viewBox', `0 0 ${o.width} ${o.height}`);
+      const line = (x1, y1, x2, y2) => `<path d="M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}"/>`;
+      svg.innerHTML = [...box.querySelectorAll('.nl .cn')].map(a => { const r = a.getBoundingClientRect(); return line(r.right - o.left, r.top - o.top + r.height / 2, m.left - o.left, my); }).join('') + [...box.querySelectorAll('.nr .cn')].map(a => { const r = a.getBoundingClientRect(); return line(m.right - o.left, my, r.left - o.left, r.top - o.top + r.height / 2); }).join('');
+    };
+    draw(); if (window.ResizeObserver) new ResizeObserver(draw).observe(box);
+  }
+  // Everything that a concept builds on, directly or not, in an order that you can learn it in
+  function pathTo(id) { const out = [], go = i => live(C[i].needs).forEach(n => { if (!out.includes(n)) { go(n); out.push(n); } }); go(id); return out; }
+
+  function concept(id, came) {
+    const c = C[id], t = T.find(x => x.id === c.t), at = trail.findIndex(x => x.h === '#/c/' + id), path = pathTo(id);
+    trail = at < 0 ? trail.concat({ h: '#/c/' + id, n: c.n }) : trail.slice(0, at + 1);
+    const back = trail.slice(0, -1), from = c.l.map(r => { const [x, i] = r.split('/'), tt = T.find(y => y.id === x); return tt && tt.lessons[i] ? [tt, +i] : null; }).filter(Boolean);
+    main.innerHTML = `<article class="read concept">${back.length ? `<nav class="trail" aria-label="Your path"><ol>${back.slice(-4).map(x => `<li><a href="${x.h}">${esc(x.n)}</a>${ic('chevron-right')}</li>`).join('')}<li aria-current="page">${esc(c.n)}</li></ol></nav>` : ''}
+      <header class="lh"><h1>${esc(c.n)}</h1><p class="lead">${c.s}</p><div class="meta"><span>${ic('waypoints')}<a href="#/t/${t.id}/concepts">Concepts: ${esc(short(t))}</a></span><span>${ic('clock')}${c.m} min</span><span class="isread">${ic('circle-check')}Understood</span></div></header>
+      ${nearGraph(id)}${path.length > 1 ? `<details class="path"><summary>Learn it from the ground up: ${plural(path.length, 'concept')} before this one</summary><div class="a"><ol>${path.map(i => `<li>${clink(i)}</li>`).join('')}</ol></div></details>` : ''}
+      <h2>In plain words</h2>${c.p}<div id="deep" role="status"><p class="mut">Loading the full explanation…</p></div></article>`;
+    wires($('.near'));
+    const foot = `<div class="foot"><button type="button" id="mark"></button>${live(c.deeper).length ? `<h2>Go deeper from here</h2><div class="ccards">${live(c.deeper).map(ccard).join('')}</div>` : ''}${from.length ? `<h2>Lessons that use this</h2><ul class="rows found">${from.map(([x, i]) => `<li><a data-zone="${zone(x)}" href="#/t/${x.id}/${i}"><span class="tile">${ic(x.id)}</span><span class="t">${esc(x.lessons[i].title)}</span><span class="r">${esc(short(x))}</span></a></li>`).join('')}</ul>` : ''}</div>`;
+    const key = here;
+    pages(c.t).then(ps => {
+      const box = $('#deep'); if (here !== key || !box) return;
+      box.insertAdjacentHTML('afterend', ps[id] + foot); box.remove();
+      langTabs(); contents(); tools(); keywords($('.read'), c.t, id);
+      const b = $('#mark'), lab = () => { const on = !!S.known[id]; b.innerHTML = ic(on ? 'circle-check' : 'check') + (on ? 'Understood. Undo' : 'I can explain this'); b.classList.toggle('on', on); $('.isread').hidden = !on; };
+      lab(); b.onclick = () => { S.known[id] ? delete S.known[id] : S.known[id] = 1; save(); lab(); drawNav(c.t); };
+      if (came) scrollTo(0, came); progress();
+    }, () => { const box = $('#deep'); if (here === key && box) { box.innerHTML = '<p>The full explanation could not load. Check your connection and that the folder “app/c” exists.</p><button type="button">Try again</button>'; $('button', box).onclick = () => route(); } });
+    $('.isread').hidden = !S.known[id];
+  }
+  function lessonConcepts(k) {
+    const ids = CIDS.filter(id => C[id].l.includes(k)); if (!ids.length) return;
+    $('.read .foot').insertAdjacentHTML('beforebegin', `<section class="more"><h2>Go deeper into one concept</h2><div class="ccards">${ids.map(ccard).join('')}</div></section>`);
+  }
+  function topicConcepts(t) {
+    const ids = inTopic(t), depth = {}, d = id => depth[id] !== undefined ? depth[id] : (depth[id] = Math.max(0, ...C[id].needs.filter(n => C[n].t === t.id).map(n => d(n) + 1))); ids.forEach(d);
+    const levels = [...new Set(ids.map(d))].sort((a, b) => a - b);
+    main.innerHTML = head(t, 'Concepts') + `<p class="lead">One idea per page: plain words first, then the mechanism, an example and code in five languages. Each step builds on the ones above it.</p>${levels.map((l, i) => `<h2>${i ? 'Step ' + (i + 1) : 'Start here'}</h2><div class="ccards">${ids.filter(id => depth[id] === l).map(ccard).join('')}</div>`).join('')}<p><a class="btn" href="#/map">${ic('waypoints')}Open the concept map</a></p>`;
+  }
+
+  // The big map. Places come from the build. Drag to move, buttons or Ctrl + wheel to zoom, click a point to open it.
+  let mapArea = 'all';
+  function conceptMap() {
+    const near = {}; for (const id of CIDS) near[id] = new Set([id, ...live(C[id].needs), ...live(C[id].deeper)]);
+    const links = CIDS.flatMap(id => live(C[id].needs).map(n => [n, id])), size = id => 5 + Math.sqrt(near[id].size) * 2.2, hubs = new Set(CIDS.slice().sort((a, b) => near[b].size - near[a].size).slice(0, 26));
+    const groups = MAP.map(([k, l, ids]) => [k, l, CIDS.filter(id => ids.includes(C[id].t))]).filter(g => g[2].length);
+    main.innerHTML = `<h1>Concept map</h1><p class="lead">${CIDS.length} ideas and how they build on each other. A line goes from an idea to the ones that need it. Choose a topic name to zoom in, or a point to open it.</p>
+      <div class="pfil"><div class="seg" role="radiogroup" aria-label="Area">${[['all', 'Everything', CIDS], ...groups].map(([k, l, ids]) => `<label${k === 'all' ? '' : ` data-zone="${k}"`}><input type="radio" name="area" value="${k}"${mapArea === k ? ' checked' : ''}><span>${l} <small>${ids.length}</small></span></label>`).join('')}</div></div>
+      <div class="cmap"><svg aria-hidden="true"><g class="ls">${links.map(([a, b]) => { const p = C[a].xy, q = C[b].xy; return `<line data-a="${a}" data-b="${b}" x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/>`; }).join('')}</g>
+      <g class="ts">${ORDER.map(t => { const ids = inTopic(t); if (!ids.length) return ''; const m = i => ids.reduce((n, id) => n + C[id].xy[i], 0) / ids.length; return `<text data-zone="${zone(t)}" data-t="${t.id}" x="${m(0)}" y="${Math.min(...ids.map(id => C[id].xy[1])) - 26}">${esc(short(t))}</text>`; }).join('')}</g>
+      <g>${CIDS.map(id => { const [x, y] = C[id].xy, r = size(id); return `<a class="gn${hubs.has(id) ? ' hub' : ''}${S.known[id] ? ' known' : ''}" tabindex="-1" data-zone="${czone(id)}" data-c="${id}" href="#/c/${id}"><circle class="hit" cx="${x}" cy="${y}" r="${r + 12}"/><circle cx="${x}" cy="${y}" r="${r}"/><text x="${x}" y="${y + r}" dy="1.05em">${esc(C[id].n)}</text></a>`; }).join('')}</g></svg>
+      <div class="zoom"><button type="button" data-z=".65" aria-label="Zoom in">${ic('plus')}</button><button type="button" data-z="1.54" aria-label="Zoom out">${ic('minus')}</button><button type="button" data-z="0" aria-label="Show the whole area">${ic('maximize-2')}</button></div></div>
+      <p class="mut">Drag to move. A filled ring marks what you understood. The same concepts follow as a list.</p>
+      ${ORDER.filter(t => inTopic(t).length).map(t => `<section class="clist" data-zone="${zone(t)}" data-a="${zone(t)}"><h2><a href="#/t/${t.id}/concepts">${ic(t.id)}${esc(short(t))}</a><small>${known(inTopic(t))} of ${inTopic(t).length} understood</small></h2><p class="cns">${inTopic(t).map(id => clink(id)).join('')}</p></section>`).join('')}`;
+    const box = $('.cmap'), svg = $('svg', box), v = { x: 0, y: 0, w: 1 }, ratio = () => box.clientHeight / box.clientWidth;
+    const apply = () => { svg.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.w * ratio()}`); const k = v.w / box.clientWidth; svg.style.setProperty('--k', k); box.classList.toggle('far', k > 1.6); };
+    const fit = topicIds => {
+      const area = mapArea === 'all' ? CIDS : groups.find(g => g[0] === mapArea)[2], ids = topicIds || area, xs = ids.map(id => C[id].xy[0]), ys = ids.map(id => C[id].xy[1]), x0 = Math.min(...xs) - 90, x1 = Math.max(...xs) + 90, y0 = Math.min(...ys) - 70, y1 = Math.max(...ys) + 60;
+      v.w = Math.max(x1 - x0, (y1 - y0) / ratio()); if (topicIds) v.w = Math.min(v.w, box.clientWidth * 1.3); v.x = (x0 + x1 - v.w) / 2; v.y = (y0 + y1 - v.w * ratio()) / 2;
+      // On a phone the whole map would be too small to read: start at its corner instead, and let the finger move it
+      const most = box.clientWidth * 2.7; if (box.clientWidth < 700 && v.w > most) { v.w = most; v.x = x0; v.y = y0 - 20; } apply();
+      svg.querySelectorAll('.gn').forEach(a => a.classList.toggle('off', !area.includes(a.dataset.c))); svg.querySelectorAll('.ls line').forEach(l => l.classList.toggle('off', !area.includes(l.dataset.a) || !area.includes(l.dataset.b)));
+      svg.querySelectorAll('.ts text').forEach(x => x.classList.toggle('off', mapArea !== 'all' && x.dataset.zone !== mapArea));
+      main.querySelectorAll('.clist').forEach(s => { s.hidden = mapArea !== 'all' && s.dataset.a !== mapArea; });
+    };
+    const zoom = (f, cx, cy) => { const r = box.getBoundingClientRect(), px = (cx === undefined ? r.width / 2 : cx - r.left) / r.width, py = (cy === undefined ? r.height / 2 : cy - r.top) / r.height, w = Math.min(6000, Math.max(260, v.w * f)); v.x += (v.w - w) * px; v.y += (v.w - w) * ratio() * py; v.w = w; apply(); };
+    fit();
+    box.querySelectorAll('.zoom button').forEach(b => { b.onclick = () => +b.dataset.z ? zoom(+b.dataset.z) : fit(); });
+    main.querySelectorAll('[name=area]').forEach(e => { e.onchange = () => { mapArea = e.value; fit(); }; });
+    box.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(Math.exp(e.deltaY * .0022), e.clientX, e.clientY); } }, { passive: false });
+    // One finger or the mouse moves the map, two fingers zoom it. A click after a real move is not a click.
+    const ps = new Map(); let moved = 0;
+    svg.addEventListener('pointerdown', e => { if (e.button) return; ps.set(e.pointerId, [e.clientX, e.clientY]); if (ps.size === 1) moved = 0; });
+    const move = e => {
+      if (!box.isConnected) { removeEventListener('pointermove', move); return; }
+      const o = ps.get(e.pointerId); if (!o) return;
+      const n = [e.clientX, e.clientY], k = v.w / box.clientWidth; moved += Math.abs(n[0] - o[0]) + Math.abs(n[1] - o[1]);
+      if (ps.size === 2) { const q = [...ps].find(x => x[0] !== e.pointerId)[1], d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]); zoom(d(o, q) / (d(n, q) || 1), (n[0] + q[0]) / 2, (n[1] + q[1]) / 2); }
+      else if (moved > 5) { v.x -= (n[0] - o[0]) * k; v.y -= (n[1] - o[1]) * k; apply(); box.classList.add('drag'); }
+      ps.set(e.pointerId, n);
+    };
+    const up = e => { if (!box.isConnected) { removeEventListener('pointerup', up); removeEventListener('pointercancel', up); return; } ps.delete(e.pointerId); if (!ps.size) box.classList.remove('drag'); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    svg.querySelectorAll('.ts text').forEach(x => { x.onclick = () => fit(inTopic(T.find(t => t.id === x.dataset.t))); });
+    svg.addEventListener('dragstart', e => e.preventDefault());
+    svg.addEventListener('click', e => { if (moved > 5) { e.preventDefault(); e.stopPropagation(); } }, true);
+    const light = id => { svg.classList.toggle('lit', !!id); svg.querySelectorAll('.on').forEach(x => x.classList.remove('on')); if (!id) return; near[id].forEach(i => $(`.gn[data-c="${i}"]`, svg).classList.add('on')); svg.querySelectorAll(`line[data-a="${id}"],line[data-b="${id}"]`).forEach(l => l.classList.add('on')); };
+    svg.addEventListener('pointerover', e => { if (e.pointerType === 'mouse' && !ps.size) { const a = e.target.closest('.gn'); light(a && a.dataset.c); } }); svg.addEventListener('pointerleave', () => light(null));
+    if (window.ResizeObserver) { let w = box.clientWidth; new ResizeObserver(() => { if (box.clientWidth !== w) { w = box.clientWidth; fit(); } }).observe(box); }
   }
 
   function qa(t) {
@@ -392,24 +564,25 @@
       return { t: x.t, l: x.l, i: x.i, s: at ? '… ' + part.replace(/^\S*\s/, '') : part.trim() };
     });
   }
+  const findConcepts = s => { const q = s.toLowerCase().trim(), all = [...WORDS.all, ...Object.values(WORDS.by).flat()]; return q.length < 2 ? [] : CIDS.map(id => { const n = C[id].n.toLowerCase(); return [id, n === q || all.some(([w, i]) => i === id && w.toLowerCase() === q) ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : all.some(([w, i]) => i === id && w.toLowerCase().includes(q)) ? 3 : 9]; }).filter(x => x[1] < 9).sort((a, b) => a[1] - b[1]).map(x => x[0]); };
   const lit = (s, q) => { const w = q.trim().split(/\s+/).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); return w.length ? s.split(new RegExp('(' + w.join('|') + ')', 'i')).map((p, i) => i % 2 ? '<mark>' + esc(p) + '</mark>' : esc(p)).join('') : esc(s); };
   function search(s) {
-    const hits = lookup(s);
-    main.innerHTML = `<h1>${plural(hits.length, 'lesson')} for “${esc(s)}”</h1>` + (hits.length ? '<ul class="rows found">' + hits.map(h => `<li><a data-zone="${zone(h.t)}" href="#/t/${h.t.id}/${h.i}"><span class="tile">${ic(h.t.id)}</span><span class="t">${lit(h.l.title, s)}</span><span class="r">${esc(short(h.t))}</span><span class="s">${lit(h.s, s)} …</span></a></li>`).join('') + '</ul>' : '<p class="lead">Try a shorter word, such as “index” or “cache”.</p>');
+    const hits = lookup(s), cs = findConcepts(s);
+    main.innerHTML = `<h1>${plural(hits.length, 'lesson')} for “${esc(s)}”</h1>` + (cs.length ? `<div class="ccards">${cs.slice(0, 6).map(ccard).join('')}</div>` : '') + (hits.length ? '<ul class="rows found">' + hits.map(h => `<li><a data-zone="${zone(h.t)}" href="#/t/${h.t.id}/${h.i}"><span class="tile">${ic(h.t.id)}</span><span class="t">${lit(h.l.title, s)}</span><span class="r">${esc(short(h.t))}</span><span class="s">${lit(h.s, s)} …</span></a></li>`).join('') + '</ul>' : '<p class="lead">Try a shorter word, such as “index” or “cache”.</p>');
   }
   const find = $('#find');
   function openFind() {
     if (find.open || !find.showModal) return;
-    find.innerHTML = `<div class="fbox"><label>${ic('search')}<input type="search" placeholder="Search 474 lessons" aria-label="Search lessons" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="hits"></label><div id="hits" role="listbox" aria-label="Results"></div><p class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></p></div>`.replace('474', ORDER.reduce((n, t) => n + t.lessons.length, 0));
+    find.innerHTML = `<div class="fbox"><label>${ic('search')}<input type="search" placeholder="Search 474 lessons and all concepts" aria-label="Search lessons and concepts" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="hits"></label><div id="hits" role="listbox" aria-label="Results"></div><p class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></p></div>`.replace('474', ORDER.reduce((n, t) => n + t.lessons.length, 0));
     const inp = $('input', find), list = $('#hits'); let at = 0;
     const mark = () => { const o = [...list.querySelectorAll('a')]; o.forEach((a, i) => { a.setAttribute('aria-selected', i === at); }); if (o[at]) { inp.setAttribute('aria-activedescendant', o[at].id); o[at].scrollIntoView({ block: 'nearest' }); } else inp.removeAttribute('aria-activedescendant'); };
     const line = (h, z, i, a, b, c) => `<a role="option" data-zone="${z}" href="${h}"><span class="tile">${ic(i)}</span><span><b>${a}</b><small>${b}</small></span>${c ? `<em>${c}</em>` : ''}</a>`;
     const draw = () => {
       const s = inp.value.trim(); at = 0;
-      if (!s) { const n = nextUp(); list.innerHTML = '<h3>Go to</h3>' + (n ? line(`#/t/${n[0].id}/${n[1]}`, zone(n[0]), n[0].id, esc(n[0].lessons[n[1]].title), 'Your next lesson') : '') + line('#/problems', 'code', 'list-checks', 'Coding problems', 'LeetCode problems by pattern') + line('#/lab/0', 'data', 'table', 'SQL lab', 'Write real queries') + line('#/test', 'svc', 'timer', 'Mock test', 'One minute per question') + line('#/mistakes', 'ai', 'rotate-ccw', 'My mistakes', 'Questions to review'); }
+      if (!s) { const n = nextUp(); list.innerHTML = '<h3>Go to</h3>' + (n ? line(`#/t/${n[0].id}/${n[1]}`, zone(n[0]), n[0].id, esc(n[0].lessons[n[1]].title), 'Your next lesson') : '') + line('#/map', 'whole', 'waypoints', 'Concept map', 'See how the ideas build on each other') + line('#/problems', 'code', 'list-checks', 'Coding problems', 'LeetCode problems by pattern') + line('#/lab/0', 'data', 'table', 'SQL lab', 'Write real queries') + line('#/test', 'svc', 'timer', 'Mock test', 'One minute per question') + line('#/mistakes', 'ai', 'rotate-ccw', 'My mistakes', 'Questions to review'); }
       else {
-        const q = s.toLowerCase(), stem = q.slice(0, Math.max(3, q.length - 2)), rank = t => short(t).toLowerCase().includes(q) ? 0 : q.length > 3 && short(t).toLowerCase().includes(stem) ? 1 : (t.title + ' ' + t.summary).toLowerCase().includes(q) ? 2 : 9, ts = ORDER.filter(t => rank(t) < 9).sort((a, b) => rank(a) - rank(b)).slice(0, 3), hits = lookup(s);
-        list.innerHTML = (ts.length ? '<h3>Topics</h3>' + ts.map(t => line('#/t/' + t.id, zone(t), t.id, lit(short(t), s), esc(t.summary))).join('') : '') + (hits.length ? '<h3>Lessons</h3>' + hits.slice(0, 7).map(h => line(`#/t/${h.t.id}/${h.i}`, zone(h.t), h.t.id, lit(h.l.title, s), lit(h.s, s), esc(short(h.t)))).join('') + (hits.length > 7 ? line('#/search/' + encodeURIComponent(s), 'whole', 'search', `Show all ${hits.length} lessons`, 'Open the full list') : '') : ts.length ? '' : `<p class="none">No lesson contains “${esc(s)}”. Try a shorter word.</p>`);
+        const q = s.toLowerCase(), stem = q.slice(0, Math.max(3, q.length - 2)), rank = t => short(t).toLowerCase().includes(q) ? 0 : q.length > 3 && short(t).toLowerCase().includes(stem) ? 1 : (t.title + ' ' + t.summary).toLowerCase().includes(q) ? 2 : 9, ts = ORDER.filter(t => rank(t) < 9).sort((a, b) => rank(a) - rank(b)).slice(0, 3), hits = lookup(s), cs = findConcepts(s).slice(0, 4);
+        list.innerHTML = (cs.length ? '<h3>Concepts</h3>' + cs.map(id => line('#/c/' + id, czone(id), 'waypoints', lit(C[id].n, s), C[id].s)).join('') : '') + (ts.length ? '<h3>Topics</h3>' + ts.map(t => line('#/t/' + t.id, zone(t), t.id, lit(short(t), s), esc(t.summary))).join('') : '') + (hits.length ? '<h3>Lessons</h3>' + hits.slice(0, 7).map(h => line(`#/t/${h.t.id}/${h.i}`, zone(h.t), h.t.id, lit(h.l.title, s), lit(h.s, s), esc(short(h.t)))).join('') + (hits.length > 7 ? line('#/search/' + encodeURIComponent(s), 'whole', 'search', `Show all ${hits.length} lessons`, 'Open the full list') : '') : ts.length || cs.length ? '' : `<p class="none">No lesson contains “${esc(s)}”. Try a shorter word.</p>`);
       }
       list.querySelectorAll('a').forEach((a, i) => { a.id = 'hit' + i; a.tabIndex = -1; a.onmousemove = () => { if (at !== i) { at = i; mark(); } }; a.onclick = () => find.close(); }); mark();
     };
@@ -423,25 +596,34 @@
     document.querySelectorAll('dialog[open]').forEach(d => d.close()); draw(); find.showModal(); inp.focus();
   }
 
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  const places = {}; let here = null, lastY = 0;
   function route() {
     clearInterval(timer); timer = null; keys = null;
+    // Back and Forward return to the place that you left. A new page starts at the top.
+    if (here) places[here] = lastY;
+    const st = history.state && history.state.k, came = st ? places[st] || 0 : 0;
+    here = st || Date.now() + '-' + Math.random(); if (!st) try { history.replaceState({ k: here }, ''); } catch (e) { /* some browsers refuse this for local files */ }
     const p = location.hash.replace(/^#\/?/, '').split('/'), t = p[0] === 't' && T.find(x => x.id === p[1]);
-    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world' }[p[2]], page = { problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
+    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world', concepts: 'Concepts' }[p[2]], page = { map: 'Concept map', problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
     let query = p.slice(1).join('/'); try { query = decodeURIComponent(query); } catch (e) { /* keep raw text */ }
     closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
-    setTop(t, t ? (at ? at.title : tab) : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : page);
-    drawNav(t ? t.id : page ? p[0] : '');
-    if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (at) lesson(t, +p[2]); else topic(t); }
+    const con = p[0] === 'c' && C[p[1]] && C[p[1]].s ? p[1] : null, ct = con && T.find(x => x.id === C[con].t);
+    setTop(t || ct, t ? (at ? at.title : tab) : con ? C[con].n : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : con ? C[con].n : page);
+    drawNav(t ? t.id : con ? ct.id : page ? p[0] : '');
+    if (at) trail = [{ h: '#/t/' + t.id + '/' + p[2], n: at.title }]; else if (!con) trail = [];
+    if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (p[2] === 'concepts') topicConcepts(t); else if (at) lesson(t, +p[2]); else topic(t); }
     else if (p[0] === 'lab') lab(LAB.tasks[p[1]] ? +p[1] : 0);
+    else if (con) concept(con, came); else if (p[0] === 'map') conceptMap();
     else if (p[0] === 'problems') problems(); else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes();
     else if (p[0] === 'search') search(query);
     else home();
-    document.body.classList.toggle('reading', !!at);
-    window.scrollTo(0, 0); progress(); main.focus({ preventScroll: true });
+    document.body.classList.toggle('reading', !!at || !!con);
+    window.scrollTo(0, came); progress(); main.focus({ preventScroll: true });
     if (started && !calm && main.animate) main.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
     started = true;
   }
-  const bar = $('#bar'), progress = () => { const h = document.documentElement.scrollHeight - innerHeight; bar.style.transform = `scaleX(${h > 0 ? Math.min(1, scrollY / h) : 0})`; };
+  const bar = $('#bar'), progress = () => { const h = document.documentElement.scrollHeight - innerHeight; bar.style.transform = `scaleX(${h > 0 ? Math.min(1, scrollY / h) : 0})`; lastY = scrollY; };
   addEventListener('scroll', progress, { passive: true });
   const themeBtn = $('#theme'), drawTheme = () => { const dark = document.documentElement.dataset.theme === 'dark'; themeBtn.innerHTML = ic(dark ? 'sun' : 'moon'); themeBtn.setAttribute('aria-label', dark ? 'Use the light theme' : 'Use the dark theme'); themeBtn.title = themeBtn.getAttribute('aria-label'); };
   themeBtn.onclick = () => { const flip = () => { S.theme = document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; save(); drawTheme(); }; document.startViewTransition && !calm ? document.startViewTransition(flip) : flip(); };

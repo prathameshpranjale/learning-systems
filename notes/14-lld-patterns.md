@@ -4551,7 +4551,7 @@ Fix: Write down the rule that must always hold, "same keys in map and policy". E
 - That the function is thread-safe
 - That the cost is smaller than the distance
 + That the cost is never negative
-! Dijkstra gives wrong answers without an error for negative costs. The type cannot express it, so the code checks it.
+! Dijkstra can give wrong answers without an error for negative costs. The type cannot express it, so the code checks it.
 ? 100 cents are split between three people. Which method never loses a cent?
 + Round the running total, and give each person the difference
 - Round each part to the nearest cent

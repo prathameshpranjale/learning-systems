@@ -1,16 +1,21 @@
 // Turns notes/*.md into app/data.js. Run: node tools/build.js
 // Check one file without writing anything: node tools/build.js --check 02-dns.md
+// The concept pages are made by concepts.js. Check one of them: node tools/build.js --concept lru
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), dir = path.join(root, 'notes');
 const only = process.argv[2] === '--check' ? process.argv[3] : null;
+const concept = process.argv[2] === '--concept' ? process.argv[3] : null;
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const blocks = require('./diagrams')(esc), HL = require('./highlight')(esc);
 const VIZ = ['viz.js', 'viz-deep.js'].map(f => path.join(root, 'app', f)).filter(fs.existsSync).flatMap(f => [...fs.readFileSync(f, 'utf8').matchAll(/^  V\.(\w+) = /gm)].map(m => m[1]));
 
+// [[id]] or [[id|other text]] leads to a concept page
+const NAMED = {}; for (const l of fs.readFileSync(path.join(root, 'concepts', '_graph.txt'), 'utf8').split('\n')) { const f = l.split(' | '); if (f.length === 6) NAMED[f[0]] = f[1]; }
 function inline(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${esc(c.replace(/\\\|/g, '|'))}</code>`); return `\u0001${codes.length - 1}\u0001`; });
+  s = s.replace(/\[\[([a-z0-9-]+)(?:\\?\|([^\]]+))?\]\]/g, (_, id, t) => { if (!NAMED[id]) throw new Error('Unknown concept: [[' + id + ']]'); codes.push(`<a class="kw" href="#/c/${id}">${esc(t || NAMED[id].toLowerCase())}</a>`); return `\u0001${codes.length - 1}\u0001`; });
   s = esc(s).replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^\w*])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>');
   return s.replace(/\u0001(\d+)\u0001/g, (_, i) => codes[i]);
 }
@@ -128,7 +133,7 @@ function md(src) {
       if (HL.PLAIN[m[1]]) { o += `<div class="code" data-lang="${HL.PLAIN[m[1]]}"><pre><code>${HL.code(b.join('\n'), m[1])}</code></pre></div>`; continue; }
       const f = b.filter(s => s.trim());
       if (m[1] === 'viz' && !VIZ.includes(m[2])) throw new Error('Unknown interactive: ' + m[2]);
-      o += m[1] === 'viz' ? `<div class="viz" data-viz="${m[2]}"></div>` : m[1] === 'problems' ? problems(f) : m[1] === 'real' ? real(f) : blocks[m[1]] ? blocks[m[1]](f) : m[1] === 'seq' ? seq(f) : m[1] === 'flow' ? flow(f) : `<pre><code>${esc(b.join('\n'))}</code></pre>`;
+      o += m[1] === 'output' ? `<div class="out"><b>${m[2] === 'varies' ? 'Example output. Yours will differ' : 'Output'}</b><pre>${esc(b.join('\n'))}</pre></div>` : m[1] === 'viz' ? `<div class="viz" data-viz="${m[2]}"></div>` : m[1] === 'problems' ? problems(f) : m[1] === 'real' ? real(f) : blocks[m[1]] ? blocks[m[1]](f) : m[1] === 'seq' ? seq(f) : m[1] === 'flow' ? flow(f) : `<pre><code>${esc(b.join('\n'))}</code></pre>`;
     } else if ((m = l.match(/^(#{2,3}) (.*)/))) { o += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; i++; }
     else if (l.startsWith('> ')) { const b = []; while (i < L.length && L[i].startsWith('>')) b.push(L[i++].replace(/^> ?/, '')); o += `<aside>${inline(b.join(' '))}</aside>`; }
     else if (l.startsWith('|')) {
@@ -186,9 +191,12 @@ const topics = fs.readdirSync(dir).filter(f => f.endsWith('.md') && (!only || f 
   return t;
 });
 if (only && !topics.length) { console.error('No such file in notes: ' + only); process.exit(1); }
-if (!only) fs.writeFileSync(path.join(root, 'app', 'data.js'), 'window.TOPICS = ' + JSON.stringify(topics) + ';\n');
+if (!only && !concept) fs.writeFileSync(path.join(root, 'app', 'data.js'), 'window.TOPICS = ' + JSON.stringify(topics) + ';\n');
 // The same problem may stand in several lessons, but always with the same facts
 const seen = {};
 for (const p of topics.flatMap(t => t.lessons.flatMap(l => l.problems || []))) { const k = [p.t, p.s, p.d, p.paid].join(); if ((seen[p.id] = seen[p.id] || k) !== k) { console.error('Problem ' + p.id + ' is written in two ways'); process.exit(1); } }
+let made = '';
+try { if (!only) made = require('./concepts')({ root, md, inline, topics, only: concept }); } catch (err) { console.error(err.message); process.exit(1); }
+if (concept) { console.log(made); process.exit(0); }
 const sum = k => topics.reduce((n, t) => n + t[k].length, 0);
-console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions, ${Object.keys(seen).length} coding problems`);
+console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions, ${Object.keys(seen).length} coding problems${made && ', ' + made}`);

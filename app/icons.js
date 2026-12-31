@@ -1,5 +1,8 @@
 /* Icons from Lucide (ISC licence, see app/licenses). Topic ids first, then the interface. */
 window.ICONS = {
+ "minus": "<path d='M5 12h14'/>",
+ "plus": "<path d='M5 12h14'/><path d='M12 5v14'/>",
+ "waypoints": "<circle cx='12' cy='4.5' r='2.5'/><path d='m10.2 6.3-3.9 3.9'/><circle cx='4.5' cy='12' r='2.5'/><path d='M7 12h10'/><circle cx='19.5' cy='12' r='2.5'/><path d='m13.8 17.7 3.9-3.9'/><circle cx='12' cy='19.5' r='2.5'/>",
  "dsa": "<path d='M21 5H8'/><path d='M21 12h-8'/><path d='M21 19h-8'/><path d='M3 5v5a2 2 0 0 0 2 2h3'/><path d='M3 10v7a2 2 0 0 0 2 2h3'/>",
  "external-link": "<path d='M15 3h6v6'/><path d='M10 14 21 3'/><path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/>",
  "networks": "<rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/><rect x='9' y='2' width='6' height='6' rx='1'/><path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/>",

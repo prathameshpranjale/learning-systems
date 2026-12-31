@@ -157,7 +157,7 @@ Core: 0-3 A; 3-5 B; 5-6 W; 6-9 A; 9-12 B
 W: 0-5 sleeps; 5-6 runs; 6-12 sleeps
 ```
 
-W used little CPU, so it is owed time. It gets the core quickly after waking. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
+W wakes with a clock that is not ahead of the others, and it needs only a short run. So it gets the core quickly after waking. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
 
 ## What a context switch saves, and what it really costs
 A **context switch** replaces the running thread on a core.

@@ -6,7 +6,7 @@ Open `index.html` in a browser (double-click it). It works offline.
 - `app/`: the interface, plus `vendor/sql-asm.js` (sql.js 1.10.3, MIT licence) for the SQL lab.
 - `tools/build.js`: rebuilds the app after you edit the notes. Run `node tools/build.js`.
 
-Progress is stored in the browser you use, also the “Solved” marks of the coding problems. Clearing site data or changing browser resets it.
+Progress is stored in the browser you use, also the “Solved” marks of the coding problems and the “Understood” marks of the concepts. Clearing site data or changing browser resets it.
 
 ## Note format
 `@@lesson Title` starts a lesson, `@@quiz` a quiz and `@@qa` the interview questions.
@@ -22,6 +22,12 @@ A fence with `problems` lists them, one per line: `146 | LRU Cache | lru-cache |
 The parts are the LeetCode number, the title, the last part of the LeetCode address, the level (`Easy`, `Medium` or `Hard`, then `core` for “Do first”, then `premium`), the key idea and an optional follow-up.
 A task that is not on LeetCode has a short id of its own, such as `t-pool`, and `-` instead of the address.
 The page “Coding problems” collects them from all lessons. “Solved” is stored by number or id, so rows may move. The same problem in two lessons needs the same title, address and level.
+
+## Concepts
+A concept page explains one idea in depth. `concepts/_graph.txt` lists all concepts, one per line: id, name, topic, what it builds on, see also, and the words that open it. “Go deeper” is worked out from “builds on”.
+`concepts/<id>.md` is the page. `concepts/lru.md` is a good example. Each page has the same eight sections and the same program in Python, Java, C++, Go and JavaScript, followed by one `output` block, because all of them print the same.
+Write `[[lru]]` or `[[lru|eviction]]` to link to a concept. Known words in lessons become links by themselves. `~word` works only in the home topic, `word@sql,java` only in these topics, and `word=` has no plural. If a word means something else in a topic, add a line to `concepts/_words.txt`.
+Check one page with `node tools/build.js --concept lru`. The build writes `app/concepts.js` (names, links, short texts) and `app/c/<topic>.js` (the pages, loaded when they are needed).
 
 ## Run it on localhost
 Double-click `start.bat`, or run `node tools/serve.js`, then open http://localhost:4321.

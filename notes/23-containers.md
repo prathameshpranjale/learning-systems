@@ -1515,8 +1515,8 @@ Disk use for 50 containers from an image of 500 MB, with 10 MB of changes each:
 |---|---|---|
 | The first write to a large file is slow | Copy-up of the whole file | Keep databases and logs in a volume |
 | Deleting files makes the container bigger or changes nothing | A whiteout is added | Clean up in the same build step, or start again |
-| A program opens a file for reading, then again for writing, and sees different content | The first handle still points to the lower file | Open once. This is documented behaviour |
-| `inotify` or `tail -f` stops following after a write | The old handle shows the lower file | The same |
+| A program opens a file for reading, then again for writing, and sees different content | Before Linux 4.19 the first handle kept pointing to the lower file. Today this remains only for files mapped into memory with `MAP_SHARED` | Open once, or update the kernel |
+| On an old kernel, `tail -f` stops following after a write | The old handle shows the lower file | The same |
 | The disk has space but "no space left on device" | No free **inodes**: many small files | `df -i` |
 | Slow start with many layers | A lookup may go through all layers | Fewer layers. The `overlay2` driver supports up to 128 |
 

@@ -1,0 +1,67 @@
+# Words that mean something else in some topics: topics | word | concept to open instead, or - for no link
+networks | collision | -
+networks | generator | -
+networks,tcp-udp | jitter | -
+networks | control plane | -
+microservices | control plane | service-discovery
+networks,tcp-udp | stateless | -
+dns | recursion | dns-resolution
+dns | recursive | dns-resolution
+linux,sql | recursive | -
+linux | UUID | -
+sql,llm-rag | fan-out | sql-join
+api-design | build cache | -
+api-design | tombstone | -
+microservices | A record | -
+microservices | system call | -
+microservices | watermark | event-log
+microservices | fanout | message-queue
+networks,tcp-udp,linux,api-design,microservices,caching | checksum | -
+networks,http-https | heartbeat | -
+linux | exec | build-cache
+linux | livelock | -
+http-https,caching | queueing | -
+networks | Redis | -
+networks | NTP | -
+networks | SSD | -
+networks | random read | -
+ai-tools | canary | -
+llm-architecture | preemption | continuous-batching
+cpu-memory | compaction | -
+llm-rag | recursive | chunking
+llm-rag | greedy | -
+system-design | dual write | outbox
+llm-architecture | memory limit | kv-cache
+system-design | memory limit | -
+caching | memory limit | lru
+system-design | address space | -
+system-design | pub/sub | message-queue
+llm-rag | product quantization | vector-search
+caching | row version | cache-invalidation
+llm-architecture | reference count | -
+cpu-memory | bandwidth | memory-hierarchy
+storage-engines | page table | buffer-pool
+storage-engines | coupling | -
+storage-engines | prepared statement | query-planner
+concurrency | fork | -
+concurrency | recursive | mutex
+concurrency | least connections | -
+distributed-systems,java | A record | -
+distributed-systems | generator | id-generation
+distributed-systems | watermark | event-log
+distributed-systems | state machine | raft
+distributed-systems | control plane | -
+distributed-systems | shortest path | -
+python | tokenizer | bytecode
+python,java | exactly once | -
+java | yield | -
+java | throughput | gc-pause
+c-cpp | canary | memory-bugs
+c-cpp,concurrency | heartbeat | -
+c-cpp | atomicity | compare-and-swap
+c-cpp | inlining | compile-link
+c-cpp | copy constructor | move-semantics
+c-cpp,concurrency,python | throughput | -
+containers | message queue | -
+dsa | nested loop | -
+dsa | collision | -

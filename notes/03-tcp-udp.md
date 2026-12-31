@@ -885,7 +885,7 @@ To stop abuse with fake addresses, a server may send at most three times the byt
 > A common wrong answer: "HTTP/3 uses UDP, so it can lose data". Lost data is sent again by QUIC. It has the reliability of TCP, without one global order for all streams.
 
 ```real
-Where: A short-video app on a train. The phone changes from station Wi-Fi to mobile data in the middle of a clip. With QUIC, the connection ID stays the same, so the download can continue on the new address.
+Where: A short-video app on a train. The phone changes from station Wi-Fi to mobile data in the middle of a clip. A QUIC connection is recognised by a connection ID, not by the address, so the download can continue on the new address. The phone then uses a fresh ID that the server gave it earlier.
 Problem: After HTTP/3 is switched on, the average improves, but some users wait two seconds longer for the first request. Their network drops UDP, and the app waits before it tries TCP.
 Fix: Start TCP shortly after QUIC and use the one that answers first. Remember for some time that QUIC failed on this network. Compare results by network type, and keep HTTP/2 healthy, because it is the fallback.
 Problem: Server CPU grows for the same number of users. The kernel and the network card have done much of the TCP work for years, but now the program handles and encrypts each UDP packet itself.

@@ -471,7 +471,7 @@ order_items -> products: product_id
 
 > Short version for 3NF: every non-key column depends on the key, the whole key, and nothing but the key.
 
-**BCNF** is a stricter 3NF: whatever decides other columns must be a candidate key. It matters when candidate keys overlap. For most interviews at this level, one sentence about it is enough.
+**BCNF** is a stricter 3NF: whatever decides other columns must be a key (it must contain a candidate key). It matters when candidate keys overlap. For most interviews at this level, one sentence about it is enough.
 
 ```real
 Where: A school's administration system. Class, teacher, room and phone number were once columns in one wide "students" table, copied from a spreadsheet. Today forty screens read from it.
