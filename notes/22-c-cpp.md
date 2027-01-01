@@ -1211,10 +1211,23 @@ An object that owns a heap block consists of a small part (pointer, size) and th
 - **Copy**: allocate a new block, copy the content. Both objects are independent. Cost O(n).
 - **Move**: take the pointer and set the source to empty. Cost: a few assignments. Right when the source is no longer needed.
 
-```cells
-Before: a: size 3 at 0x5000, b: size 0 at null
-After copy (b = a): a: size 3 at 0x5000, *b: size 3 at 0x6000
-After move (b = move(a)): *a: size 0 at null, *b: size 3 at 0x5000
+```graph
+node a 0 0 box
+node Block 0x5000 2 0 memory-stick
+node b 0 1 box
+node Block 0x6000 2 1 memory-stick
+a -> Block 0x5000
+b -> Block 0x6000
+b -> Block 0x5000
+start a: size 3, to 0x5000
+start Block 0x5000: 1, 2, 3
+start b: size 0, to null
+step The object a owns a block with three numbers. The object b is empty. | *a | *Block 0x5000 | ~Block 0x6000
+step Copy, b = a. First b gets a block of its own, because two owners of one block would free it twice. | +Block 0x6000 | Block 0x6000: ~empty, ~empty, ~empty | b: size 3, *to 0x6000
+step Then all elements are copied. With a million elements, this takes time. | Block 0x6000: *1, *2, *3
+step Now the same start, but with a move: b = std::move(a). | b: size 0, to null | Block 0x6000: - | ~Block 0x6000
+step Only the address goes over to b. No element is copied. | b -> Block 0x5000 | b: size 3, *to 0x5000
+step Then a is set to empty. So the block has one owner again, and it is freed once. | a: size 0, *to null
 ```
 
 How does the compiler choose? By the kind of expression. An **lvalue** has a name and lives on (`a`). An **rvalue** is about to disappear (`a + b`, `make()`). A parameter of type `T&&`, an **rvalue reference**, accepts only rvalues. So `Buffer(Buffer&&)` is chosen for temporaries.

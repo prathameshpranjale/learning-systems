@@ -18,25 +18,25 @@ If you want the short overview first, read the lesson Caching in depth in System
 
 Expiry is about **freshness**. Eviction is about **space**. They are different events with different graphs, and mixing them up leads to the wrong fix.
 
+Here all four happen to a cache that has room for two items:
+
 ```graph
-node Request 0 0 user
-node In cache? 1 0
-node Fresh? 2 0
-node Return copy 3 0
-node Ask origin 1 1 store
-node Cache full? 2 1
-node Evict one 3 1 bad
-node Store copy 2 2 store
-Request -> In cache?
-In cache? -> Fresh?: yes
-Fresh? -> Return copy: hit
-In cache? -> Ask origin: miss
-Fresh? -> Ask origin: expired
-Ask origin -> Cache full?
-Cache full? -> Evict one: yes
-Cache full? -> Store copy: no
-Evict one -> Store copy
+node App 0 0 server
+node Cache 1 0 layers
+node Database 0 1 store
+App -> Cache
+App -> Database
+step The app asks for p1. The cache is empty, so this is a miss. | App -> Cache: p1?
+step The app asks the origin, here a database. This is slow. | Database -> App: p1 | App: p1
+step It stores a copy in the cache, so that the next request does not need the database. | App -> Cache: copy of p1 | App: - | Cache: *p1
+step The next request for p1 is a hit. The database does not notice it. | Cache -> App: p1 | *Cache
+step The same happens with p2: a miss, then a copy. Now the cache is full. | App -> Cache: copy of p2 | Cache: p1, *p2
+step p3 is needed too. To make room, the cache removes p1, although p1 was still valid. This is eviction. | App -> Cache: copy of p3 | Cache: p2, *p3
+step The time limit of p2 ends. This is expiry: the copy is too old, however much room there is. | Cache: !p2 too old, p3
+step So the next request for p2 is a miss, and a new copy replaces the old one. | App -> Cache: new copy of p2 | Cache: *p2, p3
 ```
+
+If many items are evicted, more memory helps. If many items expire, more memory changes nothing, and a longer lifetime may help.
 
 ## Why a small cache can catch most requests
 Requests are not spread evenly. Two kinds of **locality** make a cache useful:
@@ -172,7 +172,7 @@ The browser has several caches, asked in this order:
 3. **HTTP cache** on disk. It follows the `Cache-Control` rules of the next lesson.
 
 - **Hit and fresh**: no network request at all. Your server never learns about it, and you **cannot delete this copy**. The only tools are a short lifetime or a new URL.
-- **Stale**: the browser asks the server whether the copy is still good (a 304 answer).
+- **Stale** (too old): the browser asks the server whether the copy is still good. If it is, the server answers with status 304, "not modified", and does not send the content again.
 - **Full**: old entries are removed by the browser. You cannot rely on a copy still being there.
 
 The **back/forward cache** (bfcache) is something else. It keeps a whole page frozen in memory, with its JavaScript state, so the Back button is instant. A page restored from it does not run its start code again and can show old data, such as an old basket. Listen for the `pageshow` event and refresh when `event.persisted` is true.
@@ -186,17 +186,26 @@ With 200 locations and a lifetime of 60 seconds, your origin can get 200 request
 
 ```graph
 node User Oslo 0 0 user
-node User Rome 0 1 user
-node Edge Oslo 1 0 store
+node User Rome 1 0 user
+node Edge Oslo 0 1 store
 node Edge Rome 1 1 store
-node Shield 2 0.5 store
-node Your origin 3 0.5
-User Oslo -> Edge Oslo: GET
-User Rome -> Edge Rome: GET
-Edge Oslo -> Shield: miss
-Edge Rome -> Shield: miss
-Shield -> Your origin: one request
+node Shield 0.5 2 store
+node Your origin 0.5 3 server
+User Oslo -> Edge Oslo
+User Rome -> Edge Rome
+Edge Oslo -> Shield
+Edge Rome -> Shield
+Shield -> Your origin
+step A user in Oslo asks for a file. The edge in Oslo does not have it yet. | User Oslo -> Edge Oslo: GET | *Edge Oslo
+step So the edge asks the shield, not your origin. | Edge Oslo -> Shield: miss | *Shield
+step The shield does not have the file either. It sends one request to your origin. | Shield -> Your origin: miss | Your origin: *1 request
+step The file comes back, and the shield keeps a copy. | Your origin -> Shield: file | Shield: *copy
+step The edge keeps a copy too, and the user gets the file. | Shield -> Edge Oslo: file | Edge Oslo: *copy
+step Now a user in Rome asks. The edge in Rome has its own cache, so it misses too. | User Rome -> Edge Rome: GET | Edge Rome -> Shield: miss
+step But the shield has the file already. Your origin does not notice the request from Rome. | Shield -> Edge Rome: file | Edge Rome: *copy
 ```
+
+With 200 locations it is the same: up to 200 misses at the edges, and one request at your origin.
 
 ## 3. Reverse proxy
 Nginx or Varnish in your own data centre can store complete responses. A hit saves the entire run of your application: authentication code, template, queries. It follows the same HTTP rules as a CDN, but you control and can empty it completely. Many teams that have a CDN no longer need this layer.
@@ -239,6 +248,10 @@ unit s
 In Redis: 0-300 copy of the database
 In the process: 300-310 +10 s
 In CDN or browser: 310-370 response
+step 0 A value from the database is stored in Redis. From now on, this copy gets older.
+step 299 Shortly before Redis drops the value, the process copies it. The process does not know that it is 299 s old.
+step 309 Almost 10 s later, the process builds a response from it. The CDN gives the response 60 new seconds.
+step 369 At the end, a user can see a value that is about 370 s old, although each layer kept its own rule.
 ```
 
 Between HTTP caches the ages do **not** add up, because HTTP sends an `Age` header that says how long a copy has already been waiting. Your own layers have no such header. If you need an exact limit, store the time when the value was read from the database inside the value, and check it at the end.
@@ -314,7 +327,7 @@ Held by the browser: 41-60 fresh; 60-80! stale, must ask
 This is why HTTP layers do not add up their lifetimes. It also explains a strange effect: with `max-age=60`, users who arrive when the CDN copy is 59 s old get almost no browser caching. To give browsers their own time, use different values: `max-age=60, s-maxage=600` gives the CDN ten minutes. But then a copy older than 60 s from the CDN is already stale for the browser. Some CDNs can rewrite the header or reset the age for this reason.
 
 ## Decision 4: stale, but is it still valid?
-The cache asks the origin with a **conditional request**, and sends back the tag that it stored.
+The cache asks the origin with a **conditional request**, and sends back the tag that it stored. The tag (**ETag**) is a short name for one version of the content. If the content changes, the tag changes too, so comparing two tags is enough.
 
 ```seq
 Browser -> CDN: GET /products/42
@@ -448,7 +461,28 @@ Purge product-42 -> /
 
 The CDN keeps an index from tag to objects, so one call removes pages that the product service has never heard of. Limits exist: at Fastly one key may have up to 1 KB and the whole header up to 16 KB. A list page with 2,000 products needs a coarser tag.
 
-Purging has a race too. If you purge **before** the origin's own Redis is updated, the next request fills the edge with the old page again, now with a full new lifetime. Purge last. For important pages, purge a second time a few seconds later.
+Purging has a race too, if your origin has its own cache, such as Redis. The price changes from 100 to 120, and somebody purges the edge too early:
+
+```graph
+node Reader 0 0 user
+node Edge 1 0 cloud
+node Redis 0 1 store
+node Origin 1 1 server
+Reader -> Edge
+Edge -> Origin
+Origin -> Redis
+start Edge: page with 100
+start Redis: price 100
+step The database has the new price 120. The edge is purged first, while Redis still holds 100. | Edge: -
+step At this moment a reader asks. The edge is empty. | Reader -> Edge: GET /p/42
+step So the edge asks the origin, and the origin builds the page with the old price from Redis. | Edge -> Origin: miss | Redis -> Origin: 100 | Origin: page with 100
+step The edge stores the old page again, now with a full new lifetime. | Origin -> Edge: page with 100 | Origin: - | Edge: !page with 100
+step Redis is cleared too late. The edge does not notice it. | Redis: -
+step Now the edge is purged once more. This is the right order: first Redis, then the edge. | Edge: -
+step The next reader misses. The origin reads 120 from the database, and the edge stores the right page. | Origin -> Edge: page with 120 | Edge: *page with 120
+```
+
+So purge last. For important pages, purge a second time a few seconds later.
 
 ## Two attacks on the key
 **Web cache poisoning**: the attacker makes the cache store a harmful answer that others then receive.
@@ -680,6 +714,8 @@ Writer A sets 120, writer B sets 130. The database sees A, then B. The cache see
 The process crashes after the commit, or the cache does not answer for a second. There is no race of two requests here, just a lost message. In most teams this is the most common cause of old data.
 
 ## The fixes and their limits
+The table is an overview. The fixes with a new name (delayed double delete, versions, leases, the database log) are explained one by one below it.
+
 | Fix | Solves | What can still go wrong |
 |---|---|---|
 | **TTL on everything** | Limits every race to a known time | Old until then |
@@ -694,7 +730,27 @@ The process crashes after the commit, or the cache does not answer for a second.
 Delete after the commit, and once more a little later, for example after 1 second through a delayed queue message. The time must be longer than the replica lag plus the time of a slow read. It costs one extra miss. The number is a guess, so it reduces the problem and does not remove it.
 
 ### Versions
-Store the row version with the value, and let the cache refuse older data. A delete leaves a small marker with the new version for a short time instead of nothing. In Redis this must be one atomic step, so it is a small script:
+Store the row version with the value, and let the cache refuse older data. A delete leaves a small marker with the new version for a short time instead of nothing. Here is race 1 once more, now with versions:
+
+```graph
+node Reader 0 0 server
+node Cache 1 0 layers
+node Database 0 1 store
+node Writer 1 1 server
+Reader -> Cache
+Reader -> Database
+Writer -> Cache
+Writer -> Database
+start Database: price 100, version 1
+step The reader missed in the cache. It reads price 100 with version 1, and then it is slow. | Database -> Reader: 100, version 1 | Reader: 100, version 1
+step The writer changes the price. The same UPDATE raises the version to 2. | Writer -> Database: price 120 | Database: *price 120, *version 2
+step The writer deletes the value in the cache, but leaves a marker with the new version. | Writer -> Cache: delete, version 2 | Cache: *marker version 2
+step The reader wakes up and sends its old value. Version 1 is lower than 2, so the cache refuses it. | Reader -> Cache: 100, version 1 | Reader: !100 refused
+step The next reader misses. It reads price 120 with version 2. | Database -> Reader: 120, version 2 | Reader: 120, version 2
+step Version 2 is not lower than the marker, so the cache takes the value. | Reader -> Cache: 120, version 2 | Reader: - | Cache: *price 120, version 2
+```
+
+Comparing and storing must be one atomic step in Redis, so it is a small script:
 
 ```lua
 -- KEYS[1] value key, KEYS[2] version key
@@ -785,20 +841,32 @@ Lease database 120 cache None
 ### Invalidation from the database log
 The database already writes every committed change to its log. A reader of that log (**change data capture**, CDC, for example Debezium) sends each change to a consumer that deletes the matching keys.
 
+The next diagram shows race 5: the app crashes at the worst moment.
+
 ```graph
-node App 0 0
+node App 0 0 server
 node Database 1 0 store
-node Log reader 2 0
-node Stream 3 0 queue
-node Invalidator 3 1
-node Cache 1 1 store
-App -> Database: commit
-Database -> Log reader: change log
+node Cache 0 1 layers
+node Log reader 1 1 file-text
+node Invalidator 0 2 eraser
+node Stream 1 2 queue
+App -> Database
+App -> Cache
+Database -> Log reader
 Log reader -> Stream
 Stream -> Invalidator
-Invalidator -> Cache: DELETE
-App -> Cache: fast delete too
+Invalidator -> Cache
+start Database: price 100
+start Cache: price 100
+step The app commits the new price 120. The database writes the change to its log as well. | App -> Database: price 120 | Database: *price 120
+step The app crashes before it can delete the key. Now the cache holds an old price. | !App | Cache: !price 100
+step The log reader does not need the app. It finds the change in the log of the database. | Database -> Log reader: p9 changed | Log reader: p9 changed
+step It puts a message into the stream. The invalidator is restarting, but the stream keeps the message. | Log reader -> Stream: p9 changed | Log reader: - | Stream: *p9 changed | !Invalidator
+step The invalidator comes back and continues from its last position. So it finds the message. | +Invalidator | Stream -> Invalidator: p9 changed | Invalidator: p9 changed | Stream: ~p9 changed
+step It deletes the key. The next reader misses and loads 120. | Invalidator -> Cache: DELETE p9 | Invalidator: - | Cache: -
 ```
+
+In normal times the app still deletes the key itself after the commit, because this is faster.
 
 Benefits: a crash of the application cannot lose the delete, and changes made by hand in SQL are included. If the invalidator fails, it continues from its last position. Costs: more parts to run, a delay (often under a second, but minutes when it falls behind), and a mapping from tables to keys. If it reads the log of the **replica** that readers use, then the replica has already applied the change when the delete is sent, which closes most of race 3.
 
@@ -889,6 +957,10 @@ After reading 1 2 3 4: *1, 2, 3, 4
 Read 5, evict 1: *2, 3, 4, 5
 Read 1, evict 2: *3, 4, 5, 1
 Read 2, evict 3: *4, 5, 1, 2
+step The cache is full. Item 1 was not used for the longest time, so it will go next.
+step Item 5 is a miss. LRU removes item 1 to make room. Now item 2 is the oldest.
+step The loop starts again and needs item 1, which was removed a moment ago. A miss, and item 2 must go.
+step Now item 2 is needed, and it is gone too. LRU always removes what the loop needs next.
 ```
 
 The hit ratio is **0%**, although 80% of the data fits. Random eviction reached 60% in the same test. This is the cliff behind "we added 2% more data and the cache stopped working". A little more memory fixes it completely, and a little less has already destroyed it.
@@ -900,7 +972,7 @@ Try both in the interactive below. Choose the trace "Loop slightly bigger than t
 
 ## Better policies
 ### ARC: two lists that learn
-ARC (IBM, 2003) keeps one list for items seen **once** recently and one for items seen **at least twice**. It also remembers the keys of items it evicted a short time ago, without values. These are called **ghost** entries. If a request hits a ghost of the first list, that list was too small, so it grows at the cost of the other. A hit on a ghost of the second list does the opposite. So the balance between "recent" and "frequent" adjusts itself. A scan passes only through the first list.
+ARC (IBM, 2003) keeps one list for items seen **once** recently and one for items seen **at least twice**. It also remembers the keys of items it evicted a short time ago, without values. These are called **ghost** entries. If a request hits a ghost of the first list, that list was too small, so it grows at the cost of the other. A hit on a ghost of the second list does the opposite. Example: `p5` was seen once and evicted. A moment later somebody asks for `p5` again. A larger first list would have kept it, so the first list gets more room. In this way, the balance between "recent" and "frequent" adjusts itself. A scan passes only through the first list.
 
 ### W-TinyLFU: an entrance exam
 Caffeine, the common Java cache, uses it. A new item first enters a small **window**, 1% of the space at first. When it leaves the window, it must compete with the item that the main part would evict. The one with the higher estimated frequency stays.
@@ -1149,6 +1221,10 @@ unit s
 Owner A: 0-6 rebuild takes longer than planned
 Lock: 0-5 token A; 5-8 token B
 Owner B: 5-8 rebuilds too
+step 1 Owner A holds the lock. The value of the lock is the token of A.
+step 5 The lock expires, but A is not ready. Owner B gets the lock, and now it holds the token of B.
+step 6 A finishes and wants to release the lock. It finds the token of B, so the script deletes nothing.
+step 8 B finishes. Its own token is still there, so B releases the lock.
 ```
 
 Two rebuilds overlapped here. For a cache that is harmless, just wasted work. For money it is not. See the lesson on locks later in this topic.
@@ -1166,7 +1242,7 @@ def should_refresh(now, expiry, delta, beta=1.0):
     return now - delta * beta * math.log(1 - random.random()) >= expiry
 ```
 
-The logarithm of a number between 0 and 1 is negative, so the minus sign moves the clock **forward** by a random amount. Usually it is small, sometimes several times `delta`. A slow rebuild starts earlier, because `delta` is larger. A key with many requests refreshes earlier too, since more requests throw the dice. A rarely used key usually expires normally, which does no harm.
+The logarithm of a number between 0 and 1 is negative, so the minus sign moves the clock **forward** by a random amount. Say that the last rebuild took 0.3 s. If the random number is 0.5, the request acts as if it were 0.2 s later (0.3 × 0.69). If it is 0.99, the amount is 1.4 s (0.3 × 4.6). A request that sees the expiry as already passed refreshes the value. So usually the amount is small, sometimes several times `delta`. A slow rebuild starts earlier, because `delta` is larger. A key with many requests refreshes earlier too, since more requests throw the dice. A rarely used key usually expires normally, which does no harm.
 
 In a simulation of one hour, with 200 requests per second, a rebuild of 0.3 s and a TTL of 60 s:
 
@@ -1219,7 +1295,24 @@ Cache-aside stores what the database returns. If the database returns nothing, n
 
 **Step 1: reject what cannot be valid.** Check the format before anything else. Random identifiers with a checksum or signature let you refuse invented ones without a lookup.
 
-**Step 2: negative caching.** Store "not found" as a value, with a short TTL:
+**Step 2: negative caching.** Store "not found" as a value, with a short TTL. First the problem, then the cure:
+
+```graph
+node App 0.5 0 server
+node Cache 0 1 layers
+node Database 1 1 store
+App -> Cache
+App -> Database
+step Somebody asks for product 999, which does not exist. The cache has nothing under this key. | App -> Cache: 999?
+step The database has no such product either. There is no value, so nothing is stored in the cache. | Database -> App: no row
+step The next request takes the same way, and so do the next thousand. The cache never helps. | App -> Database: 999? | Database: !same query again
+step Now with negative caching. The app stores the answer "not found" for 30 s. | App -> Cache: 999 not found | Cache: *999 not found
+step The next requests for 999 end at the cache. The database does not see them any more. | Cache -> App: not found | Database: -
+step Later, product 999 is created. Without one more step, it would stay hidden for up to 30 s. | App -> Database: INSERT 999 | Database: *product 999 | Cache: !999 not found
+step So the code that creates a product also deletes the key. | App -> Cache: DELETE 999 | Cache: -
+```
+
+The same in code:
 
 ```python
 MISSING = b"__none__"                            # redis-py returns bytes by default
@@ -1381,19 +1474,26 @@ Numbers: 10,000 reads per second, a hit ratio of 95%, so 500 reach the database.
 5. The cache node is healthy again, but it stays empty, because nobody succeeds in filling it.
 
 ```graph
-node Cache node restarts 0 0 bad
-node Many misses 1 0
-node Database overloaded 2 0 store
-node Queries time out 2 1
-node Cache stays empty 1 1 bad
-Cache node restarts -> Many misses: trigger
-Many misses -> Database overloaded
-Database overloaded -> Queries time out
-Queries time out -> Cache stays empty: nothing to store
-Cache stays empty -> Many misses: keeps it going
+node Users 0 0 users
+node App 1 0 server
+node Cache 0 1 layers
+node Database 1 1 store
+Users -> App
+App -> Cache
+App -> Database
+start Cache: 95% hits
+start Database: 500 per s
+step Normal. The cache answers 95%. The database gets 500 reads per second and could do 2,000. | Users -> App: 10,000 per s | App -> Database: 500 per s
+step The trigger: a cache node restarts. Now 6,000 reads per second go to the database. | App -> Database: 6,000 per s | Cache: !40% hits | Database: !6,000 per s
+step The queries wait so long that the app gives up after 1 s. It has no value to store in the cache. | Database -x App: too late | App: !timeouts
+step The users try again, so even more reads arrive. | Users -> App: again | App -> Database: 8,000 per s | Database: !8,000 per s
+step The restarted node is healthy again, but it stays empty, because no query finishes in time. | *Cache | !Database
+step The way out: let in only 20% of the traffic. Now the database can finish its queries. | Users -> App: 2,000 per s | +Database | App: - | Database: 1,200 per s
+step Each finished query fills the cache a little, so the hit ratio rises. More users are let in. | App -> Cache: values | Cache: *hits are rising
+step The cache is warm. All traffic is back, and the database gets its 500 reads again. | Users -> App: 10,000 per s | Cache: 95% hits | Database: 500 per s
 ```
 
-This is a **metastable failure**: a state that keeps itself alive after its trigger has gone. The loop at the bottom is the **sustaining effect**. Repairing the trigger does not end it. You must break the loop, and that means **less load** until the cache is warm.
+This is a **metastable failure**: a state that keeps itself alive after its trigger has gone. Here the trigger was the restart. The timeouts, the empty cache and the retries feed each other, and this loop is the **sustaining effect**. Repairing the trigger does not end it. You must break the loop, and that means **less load** until the cache is warm.
 
 The study rebuilt this with MySQL, Memcached and one-second timeouts. After removing the hottest items, the system did not recover within an hour at higher loads. At low load it recovered even from a completely empty cache. So the same event is harmless or fatal depending on how close to the limit you run.
 
@@ -1554,7 +1654,7 @@ One risk: a big answer delays everything behind it on the same connection. Use a
 - Error while running (`LPOP` on a string): the others **still run**. There is no rollback.
 - You cannot use the result of one command in the next, since you see results only at the end.
 
-**WATCH** adds a condition: if a watched key changed before `EXEC`, nothing runs and you try again. This is optimistic locking. With much competition for one key, most attempts fail.
+**WATCH** adds a condition: if a watched key changed before `EXEC`, nothing runs and you try again. For example, you watch the basket, read it, calculate the new total and send `EXEC`. If another request changed the basket meanwhile, your total would be wrong, so Redis refuses. This is optimistic locking. With much competition for one key, most attempts fail.
 
 **A Lua script** runs on the server as one atomic unit and can make decisions in the middle. A rate limit counter in a fixed window:
 
@@ -1606,7 +1706,7 @@ So 110 bytes of data take about 200 bytes. For 10 million keys that is about 2.1
 Strings use **SDS**, a simple dynamic string: a header with length and capacity, then the bytes. The length is known without counting, any byte is allowed, and `APPEND` does not copy each time because spare room is kept. Strings up to 44 bytes are stored in the same memory block as the object (`embstr`). A number is stored as an integer.
 
 ## Encodings: one type, several shapes
-Redis stores small collections in a compact form and changes to a fast form when they grow. Ask with `OBJECT ENCODING key`.
+An **encoding** is the way in which a value is laid out in memory. You do not choose it, but it decides what a key costs. Redis stores small collections in a compact form and changes to a fast form when they grow. Ask with `OBJECT ENCODING key`.
 
 | Type | Small form | Limit (default) | Large form |
 |---|---|---|---|
@@ -1628,12 +1728,26 @@ The change is **one way** and happens at one single write. A hash with 512 small
 A **skip list** keeps a sorted set in order. It is a linked list with extra express lanes: each node also appears in level 2 with a chance of 1/4, in level 3 with 1/16, and so on. A search runs along the top lane and goes down when it would pass the target, O(log n) on average. The hash table beside it finds the score of a member in O(1). That is why `ZADD` and `ZRANK` stay fast with millions of players.
 
 ## Incremental rehash
-When a hash table has as many entries as buckets, it must double. Moving 100 million entries at once would stop the server for seconds. So Redis keeps **two tables** for a while:
+A **bucket** is one place in the array of the hash table. With many more entries than buckets, several entries share one place, and each lookup must search among them. So when a hash table has as many entries as buckets, it must double. Moving 100 million entries at once would stop the server for seconds. So Redis keeps **two tables** for a while:
 
-```cells
-Old table: moved, moved, *moving now, d
-New table: a, b, 0, 0, 0, 0, 0, 0
+```graph
+node Client 0.5 0 user
+node Old table 0 1 table
+node New table 1 1 table
+Client -> Old table
+Client -> New table
+Old table -> New table
+start Old table: a, b, c, d
+step The old table has 4 buckets and 4 entries, so it is full. | *Old table | ~New table
+step Redis creates a second table with 8 buckets. No entry is moved yet, so no client has to wait. | +New table | *New table
+step A client reads d. Together with this command, Redis moves one bucket, here with entry a. | Client -> Old table: GET d | Old table -> New table: a | Old table: b, c, d | New table: *a
+step A client adds e. New keys go only into the new table. Another bucket moves, the one with b. | Client -> New table: SET e | Old table -> New table: b | Old table: c, d | New table: a, *b, *e
+step A client reads a. Redis looks into both tables, because a can be in either one. Entry c moves. | Client -> Old table: GET a | Client -> New table: GET a | Old table -> New table: c | Old table: d | New table: a, b, e, *c
+step The last bucket moves. The work was spread over many commands, so nobody noticed it. | Old table -> New table: d | Old table: - | New table: a, b, e, c, *d
+step The old table is freed. From now on, one lookup is enough again. | ~Old table
 ```
+
+The same as rules:
 
 1. Create a second table, twice the size. An index marks the next bucket to move.
 2. Every read or write also moves one bucket. A timer moves more when the server is idle.
@@ -1741,7 +1855,7 @@ Child still sees: P1, P2, *P3 old, P4
 **What a crash loses**: everything since the last snapshot, which can be minutes.
 
 ## AOF: a log of all writes
-The **append-only file** records each write command after it was executed. After a restart Redis replays it. It is **off** by default (`appendonly no`). When you turn it on, `appendfsync` decides how often it is forced to disk:
+The **append-only file** records each write command after it was executed. After a restart Redis replays it. It is **off** by default (`appendonly no`). When you turn it on, `appendfsync` decides how often it is forced to disk. This matters because a normal write only reaches the memory of the operating system. The call `fsync` waits until the data is really on the disk:
 
 | `appendfsync` | When is it really on disk? | Loss at a power failure |
 |---|---|---|
@@ -1783,6 +1897,23 @@ Primary -> Replica: from now on, each write
 
 > The empty primary. The primary has no persistence and an automatic restart. It crashes and returns **empty** within a second. The replicas connect, see its new history, and copy it: now they are empty as well. If you run replicas without persistence, switch off the automatic restart.
 
+```graph
+node Primary 0 0.5 store
+node Replica 1 1 0 store
+node Replica 2 1 1 store
+Primary -> Replica 1
+Primary -> Replica 2
+start Primary: 5 million keys
+start Replica 1: 5 million keys
+start Replica 2: 5 million keys
+step Normal. The primary sends each write to both replicas. Nothing is saved on a disk. | Primary -> Replica 1: writes | Primary -> Replica 2: writes
+step The primary crashes, and its memory is lost. Both replicas still have all the data. | !Primary | Primary: - | *Replica 1 | *Replica 2
+step A tool restarts it within a second. Without a file on the disk, it starts empty. | +Primary | Primary: !empty
+step The replicas connect again. The primary has a new history, so they need a full copy. | Replica 1 -> Primary: full copy, please | Replica 2 -> Primary: full copy, please
+step They throw their own data away and copy the empty primary. Now all data is gone. | Primary -> Replica 1: nothing | Primary -> Replica 2: nothing | Replica 1: !empty | Replica 2: !empty
+step Now the same crash without the automatic restart. A replica takes over, and the data is safe. | !Primary | Primary: - | Replica 1: *new primary, 5 million keys | Replica 2: 5 million keys
+```
+
 ## Sentinel: automatic failover
 **Sentinel** is a small extra process that watches the primary. Run at least **three**, on different machines.
 
@@ -1797,6 +1928,11 @@ unit s
 Old primary: 0-10 serves; 10-60! not reachable
 Sentinels: 0-10 all fine; 10-40 wait for 30 s; 40-42 vote; 42-60 watch the new one
 Clients: 0-10 writes work; 10-43! errors; 43-60 writes work
+step 5 All is well. The primary answers the Sentinels and the clients.
+step 10 The primary stops answering. This can be a short break, so the Sentinels wait before they act.
+step 40 After 30 s without an answer, the Sentinels ask each other. They agree and elect a leader.
+step 42 The leader makes the best replica the new primary.
+step 43 The clients have learned the new address. Writes work again, after 33 s of errors.
 ```
 
 With default values writes fail for more than half a minute. A smaller time reacts faster, but also starts failovers because of a long command or a slow fork.
@@ -1918,11 +2054,30 @@ In the usual design, the order of two messages matters. The **delete** travels t
 1. Send the delete **behind** the data: read it from the change log of the **local replica**, so it can only arrive after the change has been applied there.
 2. A **marker**: before writing, the region sets a small key "this item is changing". A miss with a marker present is read from the main region.
 
-```seq
-Main database -> Replica in region B: change of p9
-Replica in region B -> Log reader in B: applied, here is the log
-Log reader in B -> Cache in B: DELETE p9
-note: A miss now reads the new value from the local replica
+The problem, and then solution 1:
+
+```graph
+node Main database 0 0 store
+node Replica B 1.5 0 store
+node Cache B 0 1 layers
+node Log reader B 1.5 1 file-text
+node Reader B 0 2 user
+Main database -> Replica B
+Main database -> Cache B
+Replica B -> Log reader B
+Log reader B -> Cache B
+Reader B -> Cache B
+Reader B -> Replica B
+start Main database: price 100
+start Replica B: price 100
+start Cache B: price 100
+step The price changes in the main region. The delete takes a fast way and arrives in region B first. | Main database -> Cache B: DELETE p9 | Main database: *price 120 | Cache B: -
+step A reader in B misses and asks the replica of B. The change is not there yet, so it gets 100. | Replica B -> Reader B: 100 | Reader B: 100
+step The reader stores 100 in the cache. | Reader B -> Cache B: 100 | Reader B: - | Cache B: !price 100
+step Now the change reaches the replica. But no second delete comes, so the cache is wrong for the whole TTL. | Main database -> Replica B: price 120 | Replica B: *price 120
+step With solution 1, the delete starts at the replica. The log reader sees a change only when it is there. | Replica B -> Log reader B: p9 changed | Log reader B: p9 changed
+step So this delete cannot be too early. | Log reader B -> Cache B: DELETE p9 | Log reader B: - | Cache B: -
+step The next reader misses and gets the new price from the replica. | Replica B -> Reader B: 120 | Reader B: 120
 ```
 
 ## Growing without a hole in the hit ratio
@@ -1987,11 +2142,11 @@ Until version 7.2, Redis had the free BSD licence. In March 2024 the company beh
 ## A lock in Redis, built step by step
 A **distributed lock** should ensure that only one of many processes does something.
 
-**Try 1**: `SETNX lock 1`, work, `DEL lock`. The process crashes, and the lock stays for ever.
+**Try 1**: `SETNX lock 1`, work, `DEL lock`. `SETNX` means "set if not exists", so only the first process succeeds. The process crashes, and the lock stays for ever.
 
 **Try 2**: `SETNX`, then `EXPIRE`. A crash between the two has the same result.
 
-**Try 3**: `SET lock 1 NX PX 30000`. One atomic step with an expiry. But a slow owner finishes after 31 s and deletes the lock of somebody else.
+**Try 3**: `SET lock 1 NX PX 30000`. `NX` is again "only if it does not exist", and `PX 30000` is an expiry of 30,000 ms. This is one atomic step. But a slow owner finishes after 31 s and deletes the lock of somebody else.
 
 **Try 4**: a random token as value, and delete only if it is still your token:
 
@@ -2032,6 +2187,21 @@ Storage --> Client A: refused, 34 was seen
 In SQL this is one condition: `UPDATE files SET ..., fence = 34 WHERE id = 7 AND fence <= 34`. The `<=` matters: the owner of number 34 may write more than once.
 
 **Problem 2: failover.** A gets the lock on the primary. The primary dies before the replica knows it. The replica becomes primary, and B gets the same lock. Two owners, without any slow process.
+
+```graph
+node Client A 0 0 server
+node Client B 1 0 server
+node Primary 0 1 store
+node Replica 1 1 store
+Client A -> Primary
+Client B -> Replica
+Primary -> Replica
+step Client A asks for the lock on the primary and gets it. | Client A -> Primary: SET lock NX | Primary: *lock of A | Client A: has the lock
+step Replication comes a moment later. The primary dies before the replica has the lock. | Primary -x Replica: lock of A | !Primary
+step The replica becomes the new primary. It has never heard of this lock. | Replica: *new primary
+step Client B asks for the same lock. For the new primary it is free, so B gets it. | Client B -> Replica: SET lock NX | Replica: new primary, *lock of B | Client B: has the lock
+step Now two clients believe that they own the lock, although nobody was slow or did anything wrong. | Client A: !has the lock | Client B: !has the lock
+```
 
 **Redlock** answers this with five independent Redis servers:
 
@@ -2313,7 +2483,28 @@ How do the L1 copies hear about a change?
 | **Client-side caching** (Redis 6 and later) | Redis remembers which client read which key and sends an invalidation | Memory on the server. The library must support it |
 | **Broadcast mode** | Clients register prefixes and get all changes | More messages, no memory for keys |
 
-Rules for all of them:
+The weak point of Pub/Sub, step by step. The price in the database has changed from 100 to 120:
+
+```graph
+node Writer 0 0 server
+node Redis 1 0 store
+node Process 1 0 1 server
+node Process 2 1 1 server
+Writer -> Redis
+Redis -> Process 1
+Redis -> Process 2
+start Redis: price 100
+start Process 1: price 100
+start Process 2: price 100
+step The writer has saved 120 in the database. Now it deletes the key in Redis. | Writer -> Redis: DEL p9 | Redis: -
+step Then it publishes a message for all processes. Process 2 has lost its connection at this moment. | Redis -> Process 1: p9 changed | Redis -x Process 2: p9 changed | Process 1: -
+step Process 1 loads 120 from the database and fills Redis. Process 2 still uses 100. | Process 1 -> Redis: price 120 | Process 1: *price 120 | Redis: *price 120 | Process 2: !price 100
+step Process 2 connects again. Redis does not repeat the message, because Pub/Sub stores nothing. | Process 2 -> Redis: connect
+step Process 2 cannot know what it missed. So after each lost connection it empties its whole L1. | Process 2: -
+step Its next read gets 120 from Redis. | Redis -> Process 2: price 120 | Process 2: *price 120
+```
+
+Rules for all four ways:
 
 1. **Order**: database, then L2, then the message. If the message comes first, a process can fill its L1 again from the old L2.
 2. **Lost connection**: empty the whole L1, since you do not know what you missed.
@@ -2407,7 +2598,7 @@ It works well for the same task on the same input: classify this product, summar
 Models can answer differently each time. With a cache everyone gets the first answer, including a bad one. Store only answers that passed your checks, and give users a way to ask again.
 
 ## The semantic cache and its wrong hits
-1. Turn the question into a vector (**embedding**).
+1. Turn the question into a vector (**embedding**), a list of numbers that stands for its meaning. Texts with a similar meaning get similar numbers.
 2. Search for the nearest stored question.
 3. If the similarity is above a threshold, for example 0.92, return the stored answer.
 4. Otherwise ask the model and store question, vector and answer.
@@ -2609,7 +2800,7 @@ Change log -> CDN: purge tag
 
 - **Store only IDs.** Feed key: `feed:{user}` with the newest 500 post IDs. 10M × 500 × 8 bytes = 40 GB of plain IDs, with overhead more, so a small cluster. The posts themselves are in `post:{id}`, once each, for all readers.
 - **Read**: take 20 IDs, then 20 posts with one `MGET` (or a pipeline per shard), load the missing ones, remove deleted ones and those from blocked users.
-- **Write**: a new post adds its ID to the feeds of all followers through a queue (**fan-out on write**), then trims each to 500.
+- **Write**: a new post adds its ID to the feeds of all followers through a queue (**fan-out on write**: one write becomes many, so that reading is cheap), then trims each to 500.
 - **Famous accounts**: 30 million followers would mean 30 million writes for one post. Do not copy these. Mix their latest posts in when reading. Their posts are hot keys, so also keep them in a local cache.
 - **Failure**: a lost feed is rebuilt from the database: the latest posts of the followed accounts. This is expensive, so limit how many run in parallel, and do not build feeds for users who have not come for 30 days.
 

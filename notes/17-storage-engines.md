@@ -16,36 +16,46 @@ Each layer groups small things into larger ones. The rest of this topic walks th
 ## Hard disk: a mechanical arm
 An **HDD** has rotating plates and an arm with a read head. To read a random block, it needs two movements:
 
-1. **Seek**: the arm moves to the right track. Roughly 8 ms on a normal server disk.
+1. **Seek**: the arm moves to the right track, a circle on the plate. Roughly 8 ms on a normal server disk.
 2. **Rotation**: the disk waits until the block passes under the head. At 7,200 turns per minute one turn takes 60,000 / 7,200 = 8.3 ms, so half a turn, the average wait, is 4.2 ms.
 
 Together that is about 12 ms, so one disk does about 1,000 / 12.2 = **82 random reads per second**. With 4 KB each, that is 0.3 MB/s. If the blocks lie next to each other, there is no movement, and the same disk gives about 200 MB/s. Sequential is about 600 times faster than random. Old database designs come from this number: append to a log, sort before writing, keep trees flat.
 
 ## SSD: fast, but it cannot overwrite
-An **SSD** has flash chips and no moving parts. A random 4 KB read takes roughly 100 microseconds. **NVMe** is the protocol that connects an SSD directly over PCIe, with many parallel request queues. Flash has one strange rule:
+An **SSD** has flash chips and no moving parts. A random 4 KB read takes roughly 100 microseconds. **NVMe** is the protocol for an SSD that is connected directly to PCIe, the fast internal connection of the computer. It allows many parallel request queues.
+
+Flash has one strange rule:
 
 - It reads and writes in **pages** of about 4 to 16 KB.
 - A page that contains data cannot be overwritten. It must be erased first.
 - Erasing works only on a whole **erase block**, which has hundreds of pages, several megabytes in total.
 
-So what happens when you overwrite 4 KB?
+So what happens when you overwrite 4 KB? A small program inside the drive, the **FTL** (flash translation layer), writes the new data to another page. It keeps a map from the block number that the computer (the **host**) uses to the real flash page. Nothing is changed in place.
 
 ```flow
 Host writes block 7 > FTL picks an empty page > Data goes there > Map: block 7 is now at the new page > Old page marked invalid
 ```
 
-The **FTL** (flash translation layer) is a small program inside the drive. It keeps a map from the block number that the host uses to the real flash page. Nothing is changed in place.
+Invalid pages must be collected at some point. That is **garbage collection** inside the drive. In this small example, an erase block has four pages:
 
-Invalid pages must be collected at some point. That is **garbage collection** inside the drive:
-
-```cells
-Block A before: *valid, invalid, *valid, invalid
-Block B, empty: free, free, free, free
-Block B after: *valid, *valid, free, free
-Block A after the erase: free, free, free, free
+```graph
+node Host 0 0.5 server
+node Erase block A 1 0 memory-stick
+node Erase block B 1 1 memory-stick
+Host -> Erase block A
+Host -> Erase block B
+Erase block A -> Erase block B
+start Erase block A: P, Q, R, S
+start Erase block B: free, free, free, free
+step Erase block A is full of valid data: the pages P, Q, R and S. Erase block B is empty. | *Erase block A
+step The host overwrites Q. The new Q goes to an empty page, and the old one becomes invalid. | Host -> Erase block B: new Q | Erase block A: P, !old Q, R, S | Erase block B: *Q, free, free, free
+step The same happens with S. Half of block A is waste now, but single pages cannot be erased. | Host -> Erase block B: new S | Erase block A: P, !old Q, R, !old S | Erase block B: Q, *S, free, free
+step So the drive first saves what is still valid. It copies P and R to block B. | Erase block A -> Erase block B: P and R | Erase block A: !old P, !old Q, !old R, !old S | Erase block B: Q, S, *P, *R
+step Now nothing in block A is needed any more. The drive erases it, and four pages are free again. | Erase block A: *free, *free, *free, *free | Erase block B: Q, S, P, R
+step The host wrote two pages, Q and S. The flash had to write four. | *Host | *Erase block B
 ```
 
-The drive copies the valid pages to an empty block, then erases the old one. These copies are extra writes that nobody asked for.
+The copies of P and R are extra writes that nobody asked for.
 
 ## Write amplification, calculated
 **Write amplification** is bytes written to flash divided by bytes written by the host. Take an erase block with 256 pages.
@@ -56,7 +66,7 @@ The drive copies the valid pages to an empty block, then erases the old one. The
 A fuller drive means more valid pages per block, so more copying, slower writes and more wear. That is why drives keep hidden spare space, and why a drive at 95% feels slow. The command **TRIM** tells the drive which blocks the file system has deleted, so they need not be copied. Flash cells survive only a limited number of erases, so the FTL also spreads the erases over all blocks. This is **wear levelling**.
 
 ## Queue depth: one at a time, or many?
-**Queue depth** is the number of requests that are waiting inside the device at the same time. An SSD has many chips that work in parallel. By Little's law, IOPS = requests in progress / time per request:
+**Queue depth** is the number of requests that are waiting inside the device at the same time. An SSD has many chips that work in parallel. The result is counted in **IOPS**, I/O operations per second. By Little's law, IOPS = requests in progress / time per request:
 
 ```bars
 log
@@ -76,7 +86,7 @@ A cloud **block volume** (such as Amazon EBS) looks like a disk, but each reques
 | Limit | The hardware | IOPS and MB/s that you pay for |
 | Good for | Caches, replicated databases | A single primary database |
 
-**IOPS** are I/O operations per second. The older volume type gp2 gives 3 IOPS per GiB, with a **burst** to 3,000 paid from credits. Follow a 100 GiB volume:
+The older volume type gp2 gives 3 IOPS per GiB. For a while it can do more, up to 3,000. This is a **burst**, and it is paid from credits that the volume saved in quiet times. Follow a 100 GiB volume:
 
 1. The baseline is 100 x 3 = 300 IOPS.
 2. The credit bucket holds 5.4 million credits. A burst uses 3,000 - 300 = 2,700 per second.
@@ -86,9 +96,13 @@ A cloud **block volume** (such as Amazon EBS) looks like a disk, but each reques
 ```timeline
 unit min
 Volume: 0-33 3,000 IOPS from credits; 33-60! 300 IOPS, all queries wait
+step 0 The traffic rises. The bucket is full of credits, so the volume gives 3,000 IOPS, ten times its baseline.
+step 10 A load test of ten minutes would end here. Everything was fast, and nobody sees a problem.
+step 33 The bucket is empty. The volume falls to its baseline of 300 IOPS at once.
+step 45 The traffic is the same as before, but now requests wait in a queue. Nothing in the code has changed.
 ```
 
-A load test of ten minutes will never show this. The newer gp3 has no credits: 3,000 IOPS and 125 MiB/s are the base, and you buy more (2026: up to 80,000 IOPS).
+So a load test of ten minutes will never show this. The newer gp3 has no credits: 3,000 IOPS and 125 MiB/s are the base, and you buy more (2026: up to 80,000 IOPS).
 
 ## What to watch
 - `iostat -x 1` on Linux: `r_await` and `w_await` (ms per request) and `aqu-sz` (average queue). High wait with a long queue means the device is full.
@@ -128,7 +142,22 @@ Your variable > User buffer in the process > Page cache in the kernel > Cache in
 | Drive cache without protection | Safe | Usually safe | Lost |
 | Media, or a protected cache | Safe | Safe | Safe |
 
-The second row surprises many people. After `write()`, a `kill -9` on your program loses nothing, because the kernel still has the page.
+The second row surprises many people. After `write()`, a `kill -9`, which ends your program at once, loses nothing. The kernel, the core of the operating system, still has the page. A power cut is different:
+
+```graph
+node Program 0 0 server
+node Page cache 1 0 memory-stick
+node Drive 1 1 store
+Program -> Page cache
+Page cache -> Drive
+start Program: order 1
+step The program calls write(). The bytes are copied to the page cache, and the call returns without an error. | Program -> Page cache: order 1 | Page cache: *order 1
+step A kill -9 ends the program. The page cache belongs to the kernel, so order 1 is still there. | !Program | Program: -
+step The power fails before the kernel has written the page. Memory is empty now, and order 1 is lost. | !Page cache | Page cache: -
+step The machine runs again. This time the program writes order 2 and then calls fsync. | +Program | +Page cache | Program: order 2, waits for fsync | Program -> Page cache: order 2 | Page cache: *order 2
+step The page goes to the drive and is stored there for good. Only then does fsync return. | Page cache -> Drive: order 2 | Page cache: order 2 | Drive: *order 2 | Program: order 2 is safe
+step The power fails again. The memory is empty, but order 2 is on the drive. | !Program | !Page cache | Program: - | Page cache: - | *Drive
+```
 
 ## See it yourself
 This program writes 13 bytes and dies at once, without any clean-up:
@@ -169,7 +198,7 @@ On the same laptop under Windows, 200 appends of 100 bytes took on average 0.02 
 
 | Call | Meaning |
 |---|---|
-| `fsync` | Data and all metadata of the file |
+| `fsync` | Data and all metadata of the file (facts about it, such as size and time) |
 | `fdatasync` | Data, and only the metadata needed to read it (such as a new size) |
 | `O_DIRECT` | Skip the page cache. Buffers must be aligned. **Not** durable alone: the drive cache is still there. |
 | `O_DSYNC` | Each write behaves like write plus fdatasync |
@@ -285,7 +314,7 @@ Story: In 2018 PostgreSQL developers learned that a failed fsync on Linux could 
 ```
 
 @@lesson Pages and records: how a row lies on disk
-A table is a file. The file is an array of fixed-size **pages**, 8 KB in PostgreSQL and 16 KB in InnoDB, the normal storage engine of MySQL. The page is the unit of reading, caching, locking in memory and writing. Change one byte, and the whole page is dirty. This lesson opens one page.
+A table is a file. The file is an array of fixed-size **pages**, 8 KB in PostgreSQL and 16 KB in InnoDB, the normal storage engine of MySQL. The page is the unit of reading, caching, locking in memory and writing. Change one byte, and the whole page is dirty: it differs from the disk and must be written again as a whole. This lesson opens one page.
 
 ## The slotted page
 Rows have different lengths, and they grow and shrink. If an index stored "byte 5,120 of page 3", every move inside the page would break the index. The solution is a small table of **slots** at the start:
@@ -303,7 +332,7 @@ An index entry stores (page number, slot number), called the **ctid** in Postgre
 
 **Reading ctid (3, 2), step by step**
 
-1. Get page 3: from the buffer pool, or from disk on a miss.
+1. Get page 3: from the buffer pool (the database's own cache of pages in memory), or from disk on a miss.
 2. Read slot 2: offset 8,096 and length.
 3. Read the row header there and check whether this version is visible to you (lesson on row versions).
 4. Walk to the column you want.
@@ -362,10 +391,10 @@ Primary key tree -> Row in its leaf: descend
 | Long primary key | Costs only its own index | Copied into **every** secondary index |
 | Row moves | All indexes change (see HOT later) | Secondary indexes stay |
 
-**Design consequence**: in InnoDB, the primary key is a decision about data placement. For "all messages of one chat, newest first", a primary key `(chat_id, message_id)` puts them on neighbouring pages. 50 messages may need 1 or 2 page reads and not 50. In PostgreSQL the same query needs a covering index, or may read up to 50 heap pages.
+**Design consequence**: in InnoDB, the primary key is a decision about data placement. For "all messages of one chat, newest first", a primary key `(chat_id, message_id)` puts them on neighbouring pages. 50 messages may need 1 or 2 page reads and not 50. In PostgreSQL the same query needs a covering index, one that contains all columns of the query, or may read up to 50 heap pages.
 
 ## Leave some room: fill factor
-The **fill factor** is how full a page is packed at first. With 100, there is no room for a second version of a row, so each update goes to another page. With 85, an updated row can stay beside the old one. This helps tables with many updates and wastes space in tables with none.
+The **fill factor** is how full a page is packed at first. With 100, there is no room for a second version of a row, so each update goes to another page, and every index needs a new entry for it. With 85, an updated row can stay beside the old one. This helps tables with many updates and wastes space in tables with none.
 
 > Interview shortcut: "Small rows cost about 28 extra bytes each in PostgreSQL. Big values are stored elsewhere. The clustered key decides which rows are neighbours."
 
@@ -516,9 +545,12 @@ Frame header | pin count, dirty flag, usage count, LSN of the last change, latch
 
 - **Pin count**: how many operations use the frame now. A pinned page cannot be evicted.
 - **Dirty flag**: the page was changed and is newer than the disk.
+- **LSN**: the position in the log of the last change to this page (see the next lesson).
 - **Latch**: a short lock that protects the bytes in the frame while somebody changes them. It is held for microseconds and has nothing to do with the row locks of a transaction.
 
 ## The three paths
+A query asks the buffer pool for a page. If the page is there, this is a **hit**. If not, it is a **miss**, and another page, the **victim**, must leave to make room.
+
 **Hit.** Look up the page table, raise the pin count, take the latch, read, release. Well below a microsecond to a few microseconds.
 
 **Miss, with a clean victim.** Choose a frame that is not pinned. Its page is unchanged, so forget it. Read the new page from disk (about 100 microseconds on NVMe, 1 ms on a network volume), check its checksum, enter it into the page table.
@@ -548,7 +580,7 @@ Take 1 microsecond for a hit and 100 more for a miss. The average is 1 + miss ra
 From 99% to 95% sounds harmless. It is **three times slower** per page, and the disk gets five times the reads. This is why a database "suddenly" becomes slow. The data grows a little every day, and one day the **working set**, meaning the pages in regular use, no longer fits.
 
 ## Which page goes? The clock
-Real **LRU** (evict the least recently used) must change a shared list on each hit. With many cores, all wait for that list. PostgreSQL uses a **clock**. Each frame has a small counter. A hit raises it (up to 5). A hand moves over the frames: a counter above 0 is lowered by one, and a frame with 0 is evicted.
+Real **LRU** (evict the least recently used) must change a shared list on each hit. With many cores, all wait for that list. PostgreSQL uses a **clock**. Each frame has a small counter. A hit raises it (up to 5). When a page must go, a hand moves over the frames in a circle, like the hand of a clock. A counter above 0 is lowered by one, and the first frame with 0 is evicted. So a page that is used often survives several rounds.
 
 ```python
 class ClockPool:
@@ -576,15 +608,26 @@ for p in "AABCDA":
     print(p, pool.read(p), pool.pages, pool.usage)
 ```
 
-Trace of A, A, B, C, D, A with three frames. After C the frames are full:
+Trace of A, A, B, C, D, A with three frames. The number behind each page is its counter:
 
-| Step | What the hand does | Frames | Counters |
-|---|---|---|---|
-| After A A B C | At frame 0 | A, B, C | 2, 1, 1 |
-| D, a miss | A to 1, B to 0, C to 0, A to 0, then B has 0: evict B | A, D, C | 0, 1, 0 |
-| A | Hit | A, D, C | 1, 1, 0 |
+```cells
+Read A, miss: *A 1, empty, empty
+Read A, hit: *A 2, empty, empty
+Read B, miss: A 2, *B 1, empty
+Read C, miss: A 2, B 1, *C 1
+Read D, hand goes round: *A 1, *B 0, *C 0
+Hand goes on, D goes in: A 0, *D 1, C 0
+Read A, hit: *A 1, D 1, C 0
+step Page A is not in memory. It is loaded into the first empty frame, with the counter 1.
+step A is used again. This is a hit, and the counter rises to 2.
+step B is loaded into the next empty frame.
+step C takes the last one. All frames are full now, and the hand is back at the first frame.
+step D needs a frame. The hand finds no 0, so it lowers each counter by one and comes back to A.
+step A still has 1, so it is lowered to 0 and stays. The next frame has 0: B must go, and D takes its place.
+step A is read again, and it is still in memory. A hit, without any disk read.
+```
 
-A was used twice and survived. That is the purpose.
+A was used twice and survived. B was used once and had to go. That is the purpose.
 
 ## The scan problem
 A nightly report reads a table larger than memory. With plain LRU, each page of the scan is "the most recently used". It pushes out all hot pages, although it will never be read again.
@@ -640,7 +683,7 @@ A transaction changes three pages in memory.
 1. **Durability.** After COMMIT, a crash must not lose it. Writing three scattered pages at each commit would be slow.
 2. **Atomicity.** The buffer pool may write a dirty page before the commit, because it needs the frame. After a crash, half of a transaction may be on disk.
 
-The **WAL** (write-ahead log; InnoDB says **redo log**) solves the first. **Undo** information solves the second. The rule that gives the log its name:
+The **WAL** (write-ahead log; InnoDB says **redo log**) solves the first. **Undo** information, which means the old values, solves the second: with it, a half-finished transaction can be taken back. The rule that gives the log its name:
 
 > The log record of a change must be on disk **before** the changed page is. And a commit is done only when its commit record is on disk.
 
@@ -667,13 +710,18 @@ note: the data page is written later, by a checkpoint
 The log is written in one place, at the end. Three scattered page writes became one sequential write.
 
 ## Group commit
-If one fsync takes 1 ms, one connection can commit 1,000 times per second. With 50 connections, is the limit still 1,000? No. While one fsync runs, the others add their records to the buffer. The next fsync covers all of them.
+If one fsync takes 1 ms, one connection can commit 1,000 times per second. With many connections, is the limit still 1,000? No. While one fsync runs, the others add their records to the buffer. The next fsync covers all of them.
 
 ```timeline
 unit ms
 fsync 1: 0-1 T1
 fsync 2: 1-2 T2 to T51 together
 fsync 3: 2-3 T52 to T101 together
+step 0 Transaction T1 commits. The disk is free, so its fsync starts at once.
+step 0.5 T2 to T51 commit while the disk is busy. Their records wait together in the buffer.
+step 1 The first fsync is done, and T1 gets its OK. The next fsync takes all 50 waiting records at once.
+step 2 One fsync has made 50 commits durable. T52 to T101 arrived in the meantime and share the next one.
+step 3 101 commits in 3 ms. With one fsync for each commit, it would be 101 ms.
 ```
 
 50 commits per fsync give 50,000 commits per second, with the same disk. This happens by itself under load.
@@ -794,7 +842,7 @@ With ten times the rows, there are still four or five levels. That is why "the t
 
 ## Insert, step by step
 1. Descend from the root to the right leaf.
-2. Take the write latch of the leaf.
+2. Take the write latch of the leaf, a very short lock on this one page in memory.
 3. If there is room, put the entry into its sorted place, write a log record, mark the page dirty. Done.
 4. If the leaf is full, **split**: get a new page, move half of the entries, link the neighbours, and add a key for the new page to the parent.
 5. If the parent is full too, split it as well. If the root splits, the tree grows one level. This is the only way a B+ tree grows in height, and so all leaves always have the same depth.
@@ -901,7 +949,7 @@ L1 files -> L2 files: 5. compact
 ```
 
 - **WAL**: the same idea as in the last lessons. It protects what is only in memory.
-- **Memtable**: a sorted structure in memory, usually a skip list. Often 64 MB.
+- **Memtable**: a sorted structure in memory, usually a **skip list** (a linked list with extra links that jump ahead, so searches are fast). Often 64 MB.
 - **SSTable** (sorted string table): a file with keys in sorted order. It is written once and never changed.
 - **Levels**: L0 has fresh files, and their key ranges **overlap**. In L1 and below (with levelled compaction), the files of one level do not overlap, so each key is in at most one file per level.
 
@@ -988,7 +1036,27 @@ Try it: Put five or six keys, press Flush, Put some of them again and Flush agai
 ```
 
 ## Tombstones: the hidden cost of deletes
-A tombstone may be dropped only when **no older file can still contain the key**. Otherwise the old value comes back to life. In a replicated database there is a second danger. A replica that was down during the delete still has the value and could copy it back to the others. Therefore Cassandra keeps tombstones for 10 days by default (`gc_grace_seconds`), and each node must be repaired within that time.
+A tombstone may be dropped only when **no older file can still contain the key**. Otherwise the old value comes back to life. In a replicated database there is a second danger. A replica that was down during the delete still has the value and could copy it back to the others:
+
+```graph
+node Client 0 0.5 user
+node Replica A 1 0 store
+node Replica B 1 1 store
+Client -> Replica A
+Client -> Replica B
+Replica A -> Replica B
+start Replica A: key 7 = pink
+start Replica B: key 7 = pink
+step Normal: both replicas store key 7. Then replica B goes down. | *Replica A | !Replica B
+step The client deletes key 7. Only replica A hears about it and writes a tombstone. | Client -> Replica A: delete 7 | Client -x Replica B: delete 7 | Replica A: *7 deleted
+step Suppose A drops the tombstone too early. Now it knows nothing about key 7, not even that it was deleted. | Replica A: -
+step Replica B comes back. It still has the old value. | +Replica B | *Replica B
+step The replicas compare their data. To A, key 7 looks like a write that it missed, so A takes it over. The deleted key is back. | Replica B -> Replica A: 7 = pink | Replica A: !key 7 = pink
+step Now with the rule. A has the delete again, and this time it keeps the tombstone for 10 days. | Replica A: *7 deleted
+step B is repaired within this time. The tombstone is newer than the value, so the delete wins on both. | Replica A -> Replica B: 7 deleted | Replica A: 7 deleted | Replica B: *7 deleted
+```
+
+Therefore Cassandra keeps tombstones for 10 days by default (`gc_grace_seconds`), and each node must be repaired within that time. A **repair** compares the replicas and copies what is missing.
 
 Until then, a range scan reads every tombstone and throws it away. A queue in Cassandra is the well-known mistake. "Give me the oldest job" must walk over a hundred thousand tombstones of finished jobs to find one live row.
 
@@ -1067,13 +1135,25 @@ And the space? Levelled: the upper levels have 1 + 10 + 100 = 111 GB, which may 
 RocksDB uses levelled compaction by default. Cassandra began with size-tiered. Its version 5 adds a unified strategy that can be moved between both.
 
 ## Write stalls: when compaction falls behind
-The user writes 50 MB/s. With a write amplification of 20, the disk must write 1,000 MB/s. If it can do only 800, files pile up in L0. Each read must ask each of them. To protect itself, the engine slows the writers:
+The user writes 50 MB/s. With a write amplification of 20, the disk must write 1,000 MB/s. If it can do only 800, files pile up in L0. Each read must ask each of them. To protect itself, the engine slows the writers, and in the end it stops them. This is a **write stall**:
 
-```flow
-Flushes are faster than compaction > L0 grows > 20 files: writes are slowed > 36 files: writes stop
+```graph
+node Writers 0 0 user
+node L0 files 1 0 store
+node L1 files 1 1 store
+Writers -> L0 files
+L0 files -> L1 files
+start Writers: full speed
+start L0 files: 2 files
+start L1 files: merged files
+step Normal: flushes add files to L0, and compaction moves them down to L1 just as fast. | Writers -> L0 files: flush | L0 files -> L1 files: compact
+step The writers now send more than compaction can move. L0 grows, and each read must ask more files. | Writers -> L0 files: many flushes | L0 files: !12 files
+step At 20 files, the engine slows down each write, to give compaction time. | Writers: !slowed | L0 files: !20 files
+step That was not enough. At 36 files, all writes stop. For the app, the database seems to hang. | Writers: !stopped | L0 files: !36 files
+step Compaction catches up, because no new files arrive. Below the limits, writes run at full speed again. | L0 files -> L1 files: compact | L0 files: 10 files | Writers: full speed
 ```
 
-These numbers are defaults in RocksDB (`level0_slowdown_writes_trigger`, `level0_stop_writes_trigger`). It also stalls when memtables wait for a flush or when too many bytes wait for compaction. From outside it looks strange: the traffic is constant, and write latency jumps from 0.1 ms to seconds.
+The numbers 20 and 36 are defaults in RocksDB (`level0_slowdown_writes_trigger`, `level0_stop_writes_trigger`). It also stalls when memtables wait for a flush or when too many bytes wait for compaction. From outside it looks strange: the traffic is constant, and write latency jumps from 0.1 ms to seconds.
 
 What to do: watch the number of L0 files and the pending compaction bytes. Give compaction more threads. Choose a faster disk, a larger memtable or a tiered strategy. And test for **hours**, since a ten minute test ends before the debt is visible.
 
@@ -1185,7 +1265,7 @@ Pages 257 to 384: 04 Jan to 05 Jan
 Numbers: 100 million rows at 100 rows per page are 1 million pages, so 1,000,000 / 128 = 7,813 small entries. That is some hundred kilobytes against 2.7 GB for a B+ tree. The price is that each lookup reads at least 128 pages. And it works only while the order on disk follows the column. If old rows are updated and move, or data arrives in random order, every range covers everything, and the index is useless without any warning.
 
 ## Vectors: HNSW and IVF
-An embedding is a list of, for example, 768 numbers. "Nearest" has no order at all, so exact search compares with every row. The index gives **approximate** answers. The topic AI Engineering: LLMs and RAG introduces both methods. Here is their storage side:
+An **embedding** is a list of, for example, 768 numbers that stands for the meaning of a text or a picture. Similar meanings have similar numbers. So "find similar texts" becomes "find the nearest lists". Such lists cannot be sorted into one line, so exact search compares with every row. The index gives **approximate** answers. The topic AI Engineering: LLMs and RAG introduces both methods. Here is their storage side:
 
 | | IVF | HNSW |
 |---|---|---|
@@ -1305,6 +1385,11 @@ unit min
 Long report: 0-90 one snapshot
 Updates: 0-90 1,000 per second
 Vacuum: 20-25! removes nothing new; 60-65! removes nothing new; 92-97 removes all
+step 0 A report starts and takes its snapshot. Each second, updates leave 1,000 dead versions behind.
+step 20 Vacuum runs. The report could still need every version that died after its start, so they all stay.
+step 60 The same again. There are 3.6 million dead versions now, and every scan must pass them.
+step 90 The report ends, and its snapshot is gone. Nobody can need the old versions any more.
+step 92 The next vacuum removes them. The space can be used again, but the file stays large.
 ```
 
 1,000 updates per second for 90 minutes are 5.4 million dead versions.
@@ -1442,7 +1527,24 @@ UPDATE jobs SET status = 'done' WHERE id = 42;
 COMMIT;
 ```
 
-Without `SKIP LOCKED`, ten workers all want the first row and nine wait. With it, each takes the next free one. If a worker dies, its transaction ends and the row is free again. This is often enough, and you need no extra queue system: thousands of short jobs per second, or some hundreds if the transaction stays open while the work is done.
+Without `SKIP LOCKED`, ten workers all want the first row and nine wait. With it, each takes the next free one. If a worker dies, its transaction ends and the row is free again:
+
+```graph
+node Worker 1 0 0 server
+node Jobs 1 0.5 store
+node Worker 2 0 1 server
+Worker 1 -> Jobs
+Worker 2 -> Jobs
+start Jobs: job 1, job 2, job 3
+step Worker 1 asks for the first new job. It gets job 1 and holds the lock on this row. | Jobs -> Worker 1: job 1 | Worker 1: does job 1 | Jobs: *job 1 locked, job 2, job 3
+step Worker 2 asks too. It skips the locked row and takes job 2 without waiting. | Jobs -> Worker 2: job 2 | Worker 2: does job 2 | Jobs: job 1 locked, *job 2 locked, job 3
+step Worker 1 is finished. It sets the status to done and commits, which also ends its lock. | Worker 1 -> Jobs: job 1 done | Worker 1: - | Jobs: ~job 1 done, job 2 locked, job 3
+step Worker 2 crashes in the middle of job 2. Its connection breaks. | !Worker 2 | Worker 2: -
+step The database rolls its transaction back. The lock is gone, and the status is still new. | Jobs: ~job 1 done, *job 2, job 3
+step Worker 1 asks again and gets job 2. No job is lost, but a part of job 2 may be done twice. | Jobs -> Worker 1: job 2 | Worker 1: does job 2 | Jobs: ~job 1 done, *job 2 locked, job 3
+```
+
+This is often enough, and you need no extra queue system: thousands of short jobs per second, or some hundreds if the transaction stays open while the work is done.
 
 ## How serializable works: SSI
 In the lesson "Two sessions side by side: isolation problems traced" in SQL and Databases, two doctors both left their shift, because each saw the other one still on call. That is **write skew**. A snapshot cannot prevent it. How can a database notice it without blocking?
@@ -1482,7 +1584,7 @@ Story: From June 2021, GitLab.com stalled for minutes at a time. SAVEPOINT creat
 A query becomes a tree of small workers. This lesson shows how rows move through it, what happens when memory is not enough, why the planner sometimes chooses badly, and what a connection costs.
 
 ## The iterator model
-Each step of the plan is an object with one method: `next()`, "give me one row". The top calls the step below, which calls the one below that. This is the **iterator** or Volcano model. Python generators work in the same way:
+Each step of the plan is an object with one method: `next()`, "give me one row". The top calls the step below, which calls the one below that. This is the **iterator** or Volcano model. Python generators work in the same way: `yield` hands out one row and pauses until somebody asks for the next one.
 
 ```python
 def scan(table):
@@ -1512,7 +1614,29 @@ plan = limit(where(hash_join(scan(customers), scan(orders), "cust"), lambda r: r
 print(list(plan))        # [{'cust': 2, 'name': 'Ravi', 'total': 90}]
 ```
 
-`limit` stops asking after one row, so the third order is never read. This is how `LIMIT` saves work.
+Follow the rows of this plan. The question "next row, please" goes down, and the rows come up:
+
+```graph
+node Limit 0.5 0
+node Where 0.5 1
+node Hash join 0.5 2
+node Customers 0 3 store
+node Orders 1 3 store
+Limit -> Where
+Where -> Hash join
+Hash join -> Customers
+Hash join -> Orders
+start Customers: 1 Asha, 2 Ravi
+start Orders: cust 1 total 40, cust 2 total 90, cust 1 total 75
+step Limit needs one row. It asks Where, and Where asks the hash join. Nothing has been read yet. | Limit -> Where: next() | Where -> Hash join: next()
+step The hash join must first read its whole build side, here both customers, into a hash table. | Customers -> Hash join: both rows | Hash join: 1 Asha, 2 Ravi | Customers: ~1 Asha, ~2 Ravi
+step Now it reads only one order and finds its customer. The joined row goes up to Where. | Orders -> Hash join: cust 1 total 40 | Hash join -> Where: Asha 40 | Where: Asha 40 | Orders: ~cust 1 total 40, cust 2 total 90, cust 1 total 75
+step 40 is not more than 50. Where drops the row and asks for the next one. | Where: !Asha 40 | Where -> Hash join: next()
+step The second order is read and joined. 90 is more than 50, so Where passes the row on. | Orders -> Hash join: cust 2 total 90 | Hash join -> Where: Ravi 90 | Where -> Limit: Ravi 90 | Where: - | Limit: *Ravi 90 | Orders: ~cust 1 total 40, ~cust 2 total 90, cust 1 total 75
+step Limit has its one row and stops asking. The third order is never read. | Limit: Ravi 90 | *Orders
+```
+
+This is how `LIMIT` saves work.
 
 But some steps are **blocking**. A sort must read all its input before it can return the first row. A hash join must read the whole build side. If there is a sort below your `LIMIT 10`, the limit saves nothing below it.
 
@@ -1532,18 +1656,25 @@ Each sort and each hash table has a limit: `work_mem`, 4 MB by default in Postgr
 
 **External sort.** Sort 1 GB with 4 MB: write 1,024 / 4 = 256 sorted pieces, then merge them. The merge needs a read buffer for each open piece. If all 256 buffers fit into memory, one pass is enough. If not, the engine merges in groups, and the data goes to disk again for each extra pass.
 
-**Hash join with batches.** The build side needs 1 GB and may use 8 MB. Split both sides by hash into 1,024 / 8 = 128 batches. Rows with the same key always land in the same batch number.
+**Hash join with batches.** The build side needs 1 GB and may use 8 MB. Split both sides by hash into 1,024 / 8 = 128 batches. Rows with the same key always land in the same batch number. So each batch can be joined alone:
 
 ```graph
 node Build side 0 0 store
 node Probe side 0 1 store
-node Batch 1 2 0
-node Batches 2 to 128 2 1 store
-node Join in memory 4 0
-Build side -> Batch 1: by hash
-Probe side -> Batches 2 to 128: to temp files
-Batch 1 -> Join in memory
-Batches 2 to 128 -> Join in memory: one after the other
+node Memory 1 0 memory-stick
+node Temp files 1 1 store
+Build side -> Memory
+Build side -> Temp files
+Probe side -> Memory
+Probe side -> Temp files
+Temp files -> Memory
+start Build side: smaller table
+start Probe side: larger table
+step The build side is read and split by hash. Batch 1 stays in memory, and the other 127 go to disk. | Build side -> Memory: batch 1 | Build side -> Temp files: batches 2 to 128 | Memory: build 1 | Temp files: build 2 to 128
+step The probe side is split in the same way. Its batch 1 is joined at once, and the rest goes to disk too. | Probe side -> Memory: batch 1 | Probe side -> Temp files: batches 2 to 128 | Memory: build 1, *result 1 | Temp files: build 2 to 128, probe 2 to 128
+step Batch 1 is finished and leaves the memory. Batch 2 of the build side comes back from disk. | Temp files -> Memory: build 2 | Memory: *build 2 | Temp files: build 3 to 128, probe 2 to 128
+step The probe rows of batch 2 follow. All their partners are in memory now, so they can be joined. | Temp files -> Memory: probe 2 | Memory: build 2, *result 2 | Temp files: build 3 to 128, probe 3 to 128
+step This goes on until batch 128 is joined. Every batch except the first was written to disk and read again. | Temp files -> Memory: one by one | Memory: build 128, *result 128 | Temp files: -
 ```
 
 Nearly all rows of **both** tables go to disk and back. So a query can become many times slower, only because the table grew a little over the limit. In the plan: `Sort Method: external merge  Disk: 1048576kB`, or `Batches: 128`.
@@ -1632,19 +1763,9 @@ Story: OpenAI described running ChatGPT's PostgreSQL with one primary and nearly
 | Use | Databases | Shared folders | Images, video, backups, data lakes |
 
 ## The parts inside
-```graph
-node Client 0 0.5 user
-node Front end 1.5 0.5
-node Metadata index 3 0 store
-node Placement 3 1
-node Storage nodes 4.5 1 store
-Client -> Front end: PUT or GET
-Front end -> Metadata index: key to pieces
-Front end -> Placement: where to?
-Placement -> Storage nodes: pieces
-```
+Four parts work together. The client talks only to the first one:
 
-- **Front end**: stateless servers. They check the signature, split and join the data, and compute checksums.
+- **Front end**: stateless servers, which means that they keep no data between two requests. They check the signature, split and join the data, and compute checksums.
 - **Metadata index**: a huge sorted key-value store. It maps bucket + key + version to size, checksum and the places of the pieces. This is the hard part of the system.
 - **Placement**: decides which disks in which zones get the pieces.
 - **Storage nodes**: append pieces into large files on many disks. Millions of small objects share one big file, so the disk does not need one file per object.
@@ -1658,6 +1779,27 @@ Placement -> Storage nodes: pieces
 5. Answer 200.
 
 If the server dies between 3 and 4, some pieces have no owner. A background job finds and deletes them.
+
+Here is one upload that works, and one that breaks off:
+
+```graph
+node Client 0 0 user
+node Front end 0 1 server
+node Placement 1 0
+node Storage nodes 1 1 store
+node Metadata index 1 2 store
+Client -> Front end
+Front end -> Placement
+Front end -> Storage nodes
+Front end -> Metadata index
+step The client uploads a photo. The front end checks the request and cuts the data into pieces. | Client -> Front end: PUT a.jpg | Front end: pieces of a.jpg
+step The front end asks where the pieces should go. Placement names disks in different racks and zones. | Front end -> Placement: where to? | Placement -> Front end: these disks
+step The pieces are stored and durable. But a GET for a.jpg still finds nothing, because the index does not know it. | Front end -> Storage nodes: pieces | Front end: - | Storage nodes: *pieces of a.jpg
+step The front end writes the metadata record. This is the commit: from now on, everybody can read a.jpg. | Front end -> Metadata index: a.jpg is here | Storage nodes: pieces of a.jpg | Metadata index: *a.jpg
+step Only now does the client get its 200. | Front end -> Client: 200 OK | Metadata index: a.jpg
+step The next upload is b.jpg. The pieces are stored, and then the front end dies before the commit. | Client -> Front end: PUT b.jpg | Front end -> Storage nodes: pieces | Storage nodes: pieces of a.jpg, !pieces of b.jpg | !Front end
+step The index has no record of b.jpg, so nobody ever sees half a photo. A background job deletes the pieces. | Storage nodes: pieces of a.jpg | *Metadata index
+```
 
 **GET**: look up the key in the index, fetch the pieces, check the checksum, send. If a piece is missing or damaged, use the others and repair it in the background.
 
@@ -1752,20 +1894,29 @@ Replication, RAID and erasure coding protect against dead hardware. They do not 
 A physical backup is copied while the database is writing, so the copied files are not from one moment. That is fine: the copy together with the log from that time is brought to a consistent state by the same redo as after a crash.
 
 ## Point-in-time recovery
-**PITR** = a base backup plus all log files since then. To undo a mistake at 14:32:
+**PITR** = a base backup (a physical copy of all files) plus all log files since then. To undo a mistake at 14:32:
 
 1. Restore the base backup from 02:00 on a **new** server.
 2. Tell it to replay the archived log up to 14:31:50.
 3. Check the data. Copy the missing rows back, or switch over.
 
+**How long does it take?** This is your **RTO** (time until you work again). 2 TB from object storage at 200 MB/s is 2,000,000 / 200 = 10,000 seconds: 2.8 hours. Then 12.5 hours of log must be replayed. If it replays 5 times faster than it was written, that is 2.5 hours more. So more than 5 hours, although "we have backups":
+
 ```timeline
 unit h
 Base backup: 2-3 copy of the files
 Log archive: 2-15 every change, sent all the time
-Mistake: 14.5-15! wrong DELETE
+Main database: 2-14.5 works normally; 14.5-20.3! rows are missing
+New server: 15-17.8 loads the backup; 17.8-20.3 replays the log
+step 2 The base backup copies all files, while the database keeps working.
+step 8 Each change is also sent to the log archive. Backup and log together cover every moment since the backup ended.
+step 14.5 The wrong DELETE runs. A replica repeats it within a second, so it cannot help.
+step 15 Somebody has noticed it. A new server starts to load the base backup, which takes 2.8 hours.
+step 17.8 The files are there, as they were in the night. Now the server replays the log of the day.
+step 20.3 It stops at 14:31:50, just before the mistake. The missing rows can be copied back.
 ```
 
-**How long does it take?** This is your **RTO** (time until you work again). 2 TB from object storage at 200 MB/s is 2,000,000 / 200 = 10,000 seconds: 2.8 hours. Then 12.5 hours of log must be replayed. If it replays 5 times faster than it was written, that is 2.5 hours more. So more than 5 hours, although "we have backups". If this is too long: take base backups more often, use snapshots of the volume, or keep a **delayed replica** that is always one hour behind.
+If this is too long: take base backups more often, use snapshots of the volume, or keep a **delayed replica** that is always one hour behind.
 
 The **RPO** (how much you may lose) is the age of the last archived log. PostgreSQL sends a log file when its 16 MB are full. On a quiet system that can take hours, so set `archive_timeout`, or stream the log.
 
@@ -1790,7 +1941,7 @@ Write: compute a checksum and store it in the page > Read: compute again > Diffe
 ## Schema changes: which lock, how long?
 The SQL topic explains expand and contract, and the lock queue that turns a short lock into an outage. Here is what happens inside. Three ways exist to change a table:
 
-1. **Only the catalog.** "Column `note` exists now. Old rows do not have it, so return the default." Milliseconds for any table size.
+1. **Only the catalog**, the internal list of all tables and columns. "Column `note` exists now. Old rows do not have it, so return the default." Milliseconds for any table size.
 2. **Scan.** Read all rows to check a new rule, such as `NOT NULL`.
 3. **Rewrite.** Write every row again in the new format. Needs hours, and space for a second copy.
 
@@ -1948,16 +2099,36 @@ db.delete(b"name")             # 12 + 4 = 16 bytes, at 61
 print(db.get(b"city"), db.get(b"name"))        # b'Delhi' None
 ```
 
+The log file after each call. The number in front of each record is its position in the file:
+
 ```cells
-Log, 77 bytes: 0 city=Pune (old), *20 city=Delhi, 41 name=Asha (old), 61 name deleted
-Index: *city: offset 36 and length 5
-After compact, 21 bytes: *0 city=Delhi
+put city, Pune: *0 city=Pune
+put city, Delhi: 0 city=Pune (old), *20 city=Delhi
+put name, Asha: 0 city=Pune (old), 20 city=Delhi, *41 name=Asha
+delete name: 0 city=Pune (old), 20 city=Delhi, 41 name=Asha (old), *61 name deleted
+compact: *0 city=Delhi
+step The first record goes to the start of the file. The index notes where the value of city is.
+step A new value is a new record at the end. The old one stays, but the index now points to the new one.
+step Another key, again at the end of the file. The index has two entries.
+step Even a delete adds a record, the tombstone. The index forgets name. The file has 77 bytes.
+step Compaction writes only what the index still knows into a new file: 21 bytes in place of 77.
 ```
 
-The offset is 20 + 12 + 4 = 36. Reading 5 bytes there gives `Delhi`. No search, no scan.
+Before the compaction, the index has one entry: `city`, offset 36, length 5. The offset is 20 + 12 + 4 = 36. Reading 5 bytes there gives `Delhi`. No search, no scan.
 
 ## Crash recovery
-What if the machine dies in the middle of an append? The file ends with half a record. `_load` reads from the start and stops at the first record that is too short or has a wrong checksum. Then comes the line that beginners forget: **cut the tail off**. Without `truncate`, new records would be written after the garbage, and the next start would stop at the garbage and lose them all.
+What if the machine dies in the middle of an append? The file ends with half a record. `_load` reads from the start and stops at the first record that is too short or has a wrong checksum. Then comes the line that beginners forget: **cut the tail off**. Without `truncate`, new records would be written after the garbage, and the next start would stop at the garbage and lose them all. Here the log has one good record of 21 bytes, and the crash comes after 9 of the next 20:
+
+```cells
+After the crash: 0 city=Delhi, *21 half a record
+No cut, next put: 0 city=Delhi, 21 half a record, *30 name=Asha
+No cut, next start: *0 city=Delhi, 21 half a record, 30 name=Asha (lost)
+With the cut, next put: 0 city=Delhi, *21 name=Asha
+step The machine died in the middle of an append. The end of the file is garbage.
+step Without the cut, the next put goes behind the garbage. For now, everything seems to work.
+step At the next start, reading stops at the garbage. The good record behind it is never found.
+step With the cut, the garbage is removed first. The new record follows the last good one and is found again.
+```
 
 The code above was tested in the way that database authors do it, with every possible crash:
 
@@ -2076,7 +2247,7 @@ How do the engines look?
 
 | Option | Write | Read A | Read B | Verdict |
 |---|---|---|---|---|
-| One B+ tree on (device, time) | Works: one hot leaf per device, 100,000 x 8 KB = 0.8 GB in memory. But much log, and many half-full leaves | Good | Slow, reads all columns | No, mainly for B and the size |
+| One B+ tree on (device, time) | Works: one hot leaf (the page where its new rows go) per device, 100,000 x 8 KB = 0.8 GB in memory. But much log, and many half-full leaves | Good | Slow, reads all columns | No, mainly for B and the size |
 | Heap with BRIN on time | Cheapest | Bad, all devices are mixed | Slow | No |
 | LSM tree, key (device, day) + time | Sequential | Good, one partition | Slow | Good for A |
 | Column store, sorted by (device, time) | In batches | Good | **Good** | Good for both |

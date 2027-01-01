@@ -165,7 +165,7 @@ Remember:
 Quiz: 31, 32, 33
 
 @@ 13 | Storage and logs: volumes, bind mounts, tmpfs and a full disk
-Simple: Files that a container writes inside itself are deleted together with it. Data that must live longer belongs in a volume, a folder that Docker keeps outside the container. The other danger is the opposite: log files that nobody deletes. They grow until the disk is full and everything on the server fails.
+Simple: Files that a container writes inside itself are deleted together with it. Data that must live longer belongs in a volume, a folder that Docker keeps outside. Secrets and scratch files fit in a tmpfs, a folder in memory. The opposite danger is log files that nobody deletes: they fill the disk, and everything on the server fails.
 Like: A hotel room and a locker
 - bed sticky-note > trash-2! | Notes that you leave in the hotel room are thrown away after you check out. | The container's own layer is deleted with the container
 - luggage > lock* | Things in the locker at the station are still there on your next trip. | A volume lives until you delete it
@@ -215,7 +215,7 @@ Remember:
 Quiz: 18, 37
 
 @@ 17 | System design with containers: sizing, density, sidecars and when not to use them
-Simple: In a design interview, "I run it in containers" is not an answer. You must say how many copies you need, how big each one is, and what happens when one dies. You get these numbers by measuring one copy and then calculating. You also plan spare copies for a failure.
+Simple: In a design interview, "I run it in containers" is not an answer. You must say how many copies you need, how big each one is, and what happens when one dies. You measure one copy and then calculate. Count the sidecars too: small helper containers that run next to each copy.
 Like: Food stands at a festival
 - store > timer users | You try one stand for an hour and count the guests. Then you know how many stands you need. | Measure one copy, then divide the peak load
 - store store store! | Rain can close one of the three fields. So the other two need enough stands for all guests. | Three zones: two of them must carry the whole load

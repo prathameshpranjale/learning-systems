@@ -153,7 +153,7 @@ Breaks: At home you can leave a task at any moment. Async code can switch to ano
 Remember:
 - `await` does not mean parallel. Start independent calls together, and only then wait for them.
 - Cancelling raises an exception at the `await` of your task. It does not stop the work on another server.
-- Async makes it easy to start 50,000 calls at once. Set a limit, or you attack your own database.
+- Never start 50,000 calls at once. Set a limit. Backpressure means that a slow receiver can make the sender wait.
 Quiz: 36, 37
 @@ 14 | Shared memory, actors and channels: three ways to organise it
 Simple: Threads can share data and protect it with locks. There is another way: only one thread owns the data, and all others send it messages. The owner handles one message after the other, so two changes can never mix. This owner with its mailbox is called an actor.

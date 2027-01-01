@@ -47,6 +47,14 @@ Each lesson ends with a `real` card: `Where:`, `Problem:`, `Fix:` and an optiona
 Interactive visuals use a fence with `viz` and a name, such as `viz joins`. They live in `app/viz.js`, `app/viz-deep.js` (the low-level topics) and `app/viz-dsa.js` (the algorithms, one shared step player).
 In these files, each line that starts with two spaces and `V.name = ` makes the name available to the notes. The logic is in `L`, so it can be tested without a page.
 
+### Moving diagrams
+
+`step` lines inside a `graph`, `cells` or `timeline` block turn it into a diagram that plays, with one caption for each step. The rules are in `briefs/LESSONS.md`. `node tools/build.js --steps <file.md>` prints every step as text, so that it can be compared with the lesson.
+
+## Accounts (optional)
+
+`app/sync.js` copies progress to one Firestore record for each person who signs in with Google. The browser always keeps its own copy, and the site works without an account and as a local file. `app/firebase-config.js` holds the public address of the Firebase project; `null` turns accounts off. `firebase/firestore.rules` holds the access rules. They take effect only after they are published in the Firebase console. Never put a service account key into this folder.
+
 ## Code blocks
 Blocks tagged `python`, `java`, `cpp`, `c`, `go`, `js` or `rust` get a language label and coloured keywords on a dark panel (see `tools/highlight.js`). `sql`, `json` and `bash` blocks get a label too, but never become language tabs.
 Put blocks in different languages directly after each other, with only blank lines between them, and they become tabs. The chosen language is remembered for all lessons.

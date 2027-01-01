@@ -7,7 +7,8 @@
   const ring = p => `<svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15"/><circle class="v" cx="18" cy="18" r="15" pathLength="100" style="stroke-dashoffset:${100 - p}"${p ? '' : ' opacity="0"'}/></svg>`;
   const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M8 10h9a4 4 0 0 1 0 8h-2a3 3 0 0 0 0 6h9"/><circle cx="8" cy="10" r="3"/><circle class="e" cx="24" cy="24" r="3"/></svg>';
   function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked: progress lasts until the tab closes */ } }
+  function store() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked: progress lasts until the tab closes */ } }
+  function save() { store(); document.dispatchEvent(new Event('progress')); }
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const readCount = t => t.lessons.filter((_, i) => S.read[t.id + '/' + i]).length;
@@ -220,27 +221,77 @@
 
   // ---------- Diagrams that play ----------
   // A sequence diagram is in time order, so it can be shown one step at a time. At first the whole diagram is visible.
+  // One player for all diagrams with steps. from = -1: the whole diagram stands still first. from = 0: it starts with step 1.
+  function player(wrap, caps, from, draw) {
+    const bar = document.createElement('div'), n = caps.length; bar.className = 'pl'; bar.innerHTML = `<button type="button" class="go"></button><button type="button" class="pv" aria-label="Previous step">${ic('arrow-left')}</button><button type="button" class="nx" aria-label="Next step">${ic('arrow-right')}</button><p role="status"></p>`;
+    wrap.append(bar); wrap.classList.add('hasplay');
+    const say = $('p', bar), go = $('.go', bar); let at = from, tick = null;
+    const label = () => { go.innerHTML = tick ? ic('pause') + '<span>Pause</span>' : at === n - 1 ? ic('rotate-ccw') + `<span>${from < 0 ? 'Show all' : 'Again'}</span>` : ic('play') + `<span>${at === from ? 'Play step by step' : 'Play'}</span>`; };
+    const stop = () => { clearTimeout(tick); tick = null; label(); };
+    const show = (k, still) => { const was = at; at = k; bar.classList.toggle('on', at >= 0); $('.pv', bar).disabled = at <= from; $('.nx', bar).disabled = at === n - 1; say.innerHTML = at < 0 ? '' : `<b>${at + 1} of ${n}</b> ${esc(caps[at])}`; label(); level(); draw(at, still || at <= was); };
+    // Room for the longest caption, so that nothing below the diagram moves
+    let wide = 0; const level = () => { const w = say.clientWidth; if (!w || w === wide) return; wide = w; const keep = say.innerHTML; let h = 0; say.style.minHeight = ''; caps.forEach((c, i) => { say.innerHTML = `<b>${i + 1} of ${n}</b> ${esc(c)}`; h = Math.max(h, say.offsetHeight); }); say.innerHTML = keep; say.style.minHeight = h + 'px'; };
+    if (window.ResizeObserver) new ResizeObserver(level).observe(bar); if (document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(() => { wide = 0; level(); });
+    // Longer sentences stay longer
+    const next = () => { tick = setTimeout(() => { if (!wrap.isConnected) return; show(at + 1); if (at < n - 1) next(); else stop(); }, at < 0 ? 300 : Math.max(2200, 1200 + caps[at].length * 48)); label(); };
+    go.onclick = () => { if (tick) return stop(); if (at === n - 1) { show(from, true); if (from < 0) return; } next(); };
+    $('.pv', bar).onclick = () => { stop(); show(at - 1); }; $('.nx', bar).onclick = () => { stop(); show(at + 1); }; show(from, true);
+    return { redraw: () => draw(at, true) };
+  }
+  const inView = (frame, el) => { if (frame.scrollWidth <= frame.clientWidth + 2) return; const a = el.getBoundingClientRect(), f = frame.getBoundingClientRect(); frame.scrollTo({ left: frame.scrollLeft + a.left + a.width / 2 - f.left - f.width / 2, behavior: calm ? 'auto' : 'smooth' }); };
   function players() {
     main.querySelectorAll('svg.play').forEach(svg => {
       const st = [...svg.querySelectorAll('.st')], wrap = svg.closest('.dg'); if (st.length < 3 || !wrap || $('.pl', wrap)) return;
-      const bar = document.createElement('div'); bar.className = 'pl'; bar.innerHTML = `<button type="button" class="go">${ic('play')}<span>Play step by step</span></button><button type="button" class="pv" aria-label="Previous step">${ic('arrow-left')}</button><button type="button" class="nx" aria-label="Next step">${ic('arrow-right')}</button><p role="status"></p>`;
-      wrap.append(bar); wrap.classList.add('hasplay');
-      const say = $('p', bar), go = $('.go', bar), frame = $('.diagram', wrap); let at = -1, tick = null;
-      const stop = () => { clearInterval(tick); tick = null; label(); };
-      const label = () => { go.innerHTML = tick ? ic('pause') + '<span>Pause</span>' : at < 0 ? ic('play') + '<span>Play step by step</span>' : at === st.length - 1 ? ic('rotate-ccw') + '<span>Show all</span>' : ic('play') + '<span>Play</span>'; };
-      const show = n => {
-        at = n; svg.classList.toggle('on', at >= 0); bar.classList.toggle('on', at >= 0);
-        st.forEach((g, i) => { g.classList.toggle('cur', i === at); g.classList.toggle('next', at >= 0 && i > at); });
-        $('.pv', bar).disabled = at < 0; $('.nx', bar).disabled = at === st.length - 1; label();
-        say.innerHTML = at < 0 ? '' : `<b>${at + 1} of ${st.length}</b> ${esc(st[at].dataset.c)}`; if (at < 0) return;
+      player(wrap, st.map(g => g.dataset.c), -1, (at, still) => {
+        svg.classList.toggle('on', at >= 0); st.forEach((g, i) => { g.classList.toggle('cur', i === at); g.classList.toggle('next', at >= 0 && i > at); }); svg.querySelectorAll('.dot').forEach(d => d.remove()); if (at < 0) return;
         // Keep the step in view when the diagram is wider than the screen, and let a dot run along the arrow
-        const a = st[at].getBoundingClientRect(), f = frame.getBoundingClientRect(); if (frame.scrollWidth > frame.clientWidth + 2) frame.scrollTo({ left: frame.scrollLeft + a.left + a.width / 2 - f.left - f.width / 2, behavior: calm ? 'auto' : 'smooth' });
-        const l = $('line.msg', st[at]); svg.querySelectorAll('.dot').forEach(d => d.remove());
-        if (l && !calm) { const d = document.createElementNS('http://www.w3.org/2000/svg', 'circle'), x1 = +l.getAttribute('x1'), x2 = +l.getAttribute('x2'); d.setAttribute('class', 'dot'); d.setAttribute('r', 5); d.setAttribute('cx', x1); d.setAttribute('cy', l.getAttribute('y1')); st[at].append(d); d.animate([{ transform: 'none' }, { transform: `translateX(${x2 - x1}px)` }], { duration: 700, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' }).onfinish = () => d.remove(); }
-      };
-      go.onclick = () => { if (tick) return stop(); if (at === st.length - 1) return show(-1); show(at + 1); if (at < st.length - 1) { tick = setInterval(() => { if (!svg.isConnected) return clearInterval(tick); show(at + 1); if (at === st.length - 1) stop(); }, 1900); label(); } };
-      $('.pv', bar).onclick = () => { stop(); show(at - 1); }; $('.nx', bar).onclick = () => { stop(); show(at + 1); }; show(-1);
+        inView($('.diagram', wrap), st[at]); const l = $('line.msg', st[at]);
+        if (l && !calm && !still) { const d = document.createElementNS('http://www.w3.org/2000/svg', 'circle'), x1 = +l.getAttribute('x1'), x2 = +l.getAttribute('x2'); d.setAttribute('class', 'dot'); d.setAttribute('r', 5); d.setAttribute('cx', x1); d.setAttribute('cy', l.getAttribute('y1')); st[at].append(d); d.animate([{ transform: 'none' }, { transform: `translateX(${x2 - x1}px)` }], { duration: 700, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' }).onfinish = () => d.remove(); }
+      });
     });
+    main.querySelectorAll('.caps').forEach(ol => {
+      const d = ol.parentElement, caps = [...ol.children].map(li => li.textContent), wrap = document.createElement('div'); if (d.closest('.hasplay')) return;
+      wrap.className = 'dg'; d.before(wrap); wrap.append(d); ol.hidden = true;
+      const mv = $('.mv', d), tl = $('.tl', d), rows = $('.cells', d); if (mv) return moving(wrap, mv, caps);
+      if (tl) {
+        // A clock moves over the timeline. What has not begun yet is faint.
+        const T = tl.dataset.t.split(',').map(Number), bars = [...tl.querySelectorAll('div:not(.ax)>span')], clock = document.createElement('div'); clock.className = 'tnow'; clock.innerHTML = '<i></i>'; $('.ax', tl).append(clock);
+        return player(wrap, caps, 0, at => { clock.style.left = T[at] + '%'; $('i', clock).textContent = tl.dataset.at.split('|')[at]; $('i', clock).style.transform = `translateX(${-T[at]}%)`; bars.forEach(b => { const a = parseFloat(b.style.left), e = a + parseFloat(b.style.width); b.classList.toggle('soon', a > T[at] + .01); b.classList.toggle('run', a <= T[at] + .01 && e > T[at] + .01); }); inView(d, clock); });
+      }
+      const lab = [...rows.children].filter((_, i) => i % 2 === 0), box = [...rows.children].filter((_, i) => i % 2);
+      player(wrap, caps, 0, at => lab.forEach((l, i) => [l, box[i]].forEach(x => { x.classList.toggle('soon', i > at); x.classList.toggle('run', i === at); })));
+    });
+  }
+
+  // A graph with steps: nodes hold items, messages travel between them
+  function moving(wrap, mv, caps) {
+    const { e, s } = JSON.parse(mv.dataset.m), nd = [...mv.querySelectorAll('.nd')], NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), fly = document.createElement('div'); svg.setAttribute('aria-hidden', 'true'); svg.classList.add('ways'); fly.className = 'fly'; mv.prepend(svg); mv.append(fly);
+    const kind = x => ({ '*': 'hi', '!': 'no', '~': 'dim' }[x[0]] || ''), name = x => x.replace(/^[*!~]/, '');
+    const fill = (i, list, old) => { const rest = (old || list).map(name); $('.its', nd[i]).innerHTML = list.map(x => { const k = rest.indexOf(name(x)); if (k >= 0) rest.splice(k, 1); return `<span class="${kind(x)}${k < 0 ? ' pop' : ''}">${esc(name(x))}</span>`; }).join(''); };
+    let way = [], run = [];
+    const line = (i, j) => {
+      const o = mv.getBoundingClientRect(), box = k => { const r = nd[k].getBoundingClientRect(); return { x: r.left - o.left + r.width / 2, y: r.top - o.top + r.height / 2, w: r.width / 2 + 2, h: r.height / 2 + 2 }; }, a = box(i), b = box(j), dx = b.x - a.x, dy = b.y - a.y, cut = n => Math.min(1, Math.min(dx ? n.w / Math.abs(dx) : 9, dy ? n.h / Math.abs(dy) : 9)), p = cut(a), q = cut(b);
+      return [a.x + dx * p, a.y + dy * p, b.x - dx * q, b.y - dy * q];
+    };
+    const wires = () => { const r = mv.getBoundingClientRect(); svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`); svg.innerHTML = e.map(([a, b, dash]) => { const [x1, y1, x2, y2] = line(a, b); return `<line class="${dash ? 'dash' : ''}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }).join(''); way = [...svg.children]; };
+    const draw = (at, still) => {
+      const now = s[at], old = still || !at ? null : s[at - 1]; run.forEach(a => a.cancel()); run = []; fly.innerHTML = '';
+      nd.forEach((n, i) => { fill(i, now.v[i], old && old.v[i]); n.className = 'nd' + ({ '!': ' no', '~': ' gone' }[now.s[i]] || '') + (now.h.includes(i) ? ' cur' : ''); });
+      wires();
+      now.m.forEach(([a, b, t, lost]) => {
+        const k = e.findIndex(x => (x[0] === a && x[1] === b) || (x[0] === b && x[1] === a)), [x1, y1, x2, y2] = line(a, b), mx = (x1 + x2) / 2, my = (y1 + y2) / 2; way[k].classList.add(lost ? 'lost' : 'used');
+        // The head of the arrow shows the direction also when nothing moves
+        const tip = document.createElementNS(NS, 'path'), deg = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI; tip.setAttribute('d', 'M0 0l-9 -5v10z'); tip.setAttribute('class', lost ? 'lost' : 'used'); tip.setAttribute('transform', `translate(${lost ? mx - 9 * Math.sign(Math.round(x2 - x1)) : x2} ${lost ? my - 9 * Math.sign(Math.round(y2 - y1)) : y2}) rotate(${deg})`); svg.append(tip);
+        if (lost) { const c = document.createElement('b'); c.className = 'cross'; c.innerHTML = ic('x'); c.style.left = mx + 'px'; c.style.top = my + 'px'; fly.append(c); }
+        if (calm || still || !t) return;
+        const pill = document.createElement('span'); pill.className = 'msgp' + (lost ? ' no' : ''); pill.textContent = t; fly.append(pill); const w = pill.offsetWidth / 2, W = mv.clientWidth, X = x => Math.max(w, Math.min(W - w, x)), to = (x, y) => `translate(${X(x)}px,${y}px) translate(-50%,-50%)`, ex = lost ? mx : x2, ey = lost ? my : y2;
+        const go = pill.animate([{ transform: to(x1, y1), opacity: 0 }, { transform: to(x1, y1), opacity: 1, offset: .12 }, { transform: to(ex, ey), opacity: 1, offset: .82 }, { transform: to(ex, ey), opacity: 0 }], { duration: 1500, easing: 'ease-in-out', fill: 'forwards' }); go.onfinish = () => pill.remove(); run.push(go);
+      });
+    };
+    const p = player(wrap, caps, 0, draw);
+    // Each node keeps the height of its fullest step, so that nothing jumps while it plays
+    const size = () => { nd.forEach((n, i) => { const b = $('.its', n); b.style.minHeight = ''; let h = 0; const seen = new Set(); s.forEach(x => { const key = JSON.stringify(x.v[i]); if (seen.has(key)) return; seen.add(key); fill(i, x.v[i]); h = Math.max(h, b.offsetHeight); }); b.style.minHeight = h + 'px'; }); p.redraw(); };
+    let wide = 0; const fit = () => { if (mv.clientWidth && mv.clientWidth !== wide) { wide = mv.clientWidth; size(); } }; fit(); if (window.ResizeObserver) new ResizeObserver(fit).observe(mv); if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (mv.isConnected && wide) size(); });
   }
 
   // In the real world: give each row its kind, so that a problem and its solution look different
@@ -676,7 +727,9 @@
 
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   const places = {}; let here = null, lastY = 0;
-  function route() {
+  // again === true: the same page with new progress. Windows stay open and the focus stays where it is.
+  function route(again) {
+    again = again === true;
     clearInterval(timer); timer = null; keys = null;
     // Back and Forward return to the place that you left. A new page starts at the top.
     if (here) places[here] = lastY;
@@ -686,7 +739,7 @@
     const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world', concepts: 'Concepts', plain: 'In plain words' }[p[2]], page = { map: 'Concept map', review: 'Daily review', problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
     const mt = p[0] === 'map' && MAPTOPICS.find(x => x.id === p[1]);
     let query = p.slice(1).join('/'); try { query = decodeURIComponent(query); } catch (e) { /* keep raw text */ }
-    closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    if (!again) { closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close()); }
     const con = p[0] === 'c' && C[p[1]] && C[p[1]].s ? p[1] : null, ct = con && T.find(x => x.id === C[con].t);
     setTop(t || ct, t ? (at ? at.title : tab) : con ? C[con].n : mt ? 'Concept map: ' + short(mt) : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : con ? C[con].n : mt ? 'Concept map: ' + short(mt) : page);
     drawNav(t ? t.id : con ? ct.id : page ? p[0] : '');
@@ -698,8 +751,8 @@
     else if (p[0] === 'search') search(query);
     else home();
     document.body.classList.toggle('reading', !!at || !!con);
-    window.scrollTo(0, came); progress(); main.focus({ preventScroll: true });
-    if (started && !calm && main.animate) main.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    window.scrollTo(0, came); progress(); if (!again) main.focus({ preventScroll: true });
+    if (started && !again && !calm && main.animate) main.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
     started = true;
   }
   const bar = $('#bar'), progress = () => { const h = document.documentElement.scrollHeight - innerHeight; bar.style.transform = `scaleX(${h > 0 ? Math.min(1, scrollY / h) : 0})`; lastY = scrollY; };
@@ -717,4 +770,6 @@
   document.addEventListener('keydown', e => { if ((e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) { e.preventDefault(); openFind(); return; } if (e.key === 'Escape' && nav.classList.contains('open')) { closeNav(); menu.focus(); } if (keys) keys(e); });
   window.addEventListener('hashchange', route);
   route();
+  // For sync.js. replace() takes over progress from another device. It draws the page again only where nobody is in the middle of something.
+  window.APP = { S, ic, esc, problems: ALL.length, concepts: CIDS.length, replace(n) { Object.assign(S, n); store(); drawNav(); if (/^#?\/?$|^#\/(t\/[a-z-]+|map.*|review|mistakes)$/.test(location.hash)) { const y = scrollY; route(true); scrollTo(0, y); } } };
 })();

@@ -4,8 +4,65 @@ module.exports = esc => {
   const wrap = h => `<div class="diagram">${h}</div>`;
   const num = n => String(Math.round(n * 10) / 10);
 
+  // Steps turn a diagram into one that plays. Each step has a caption that a person wrote. The player is in app.js.
+  // All steps of the file are also kept as text in `played`, for "node tools/build.js --steps <topic>".
+  const win = {}; new Function('window', require('fs').readFileSync(require('path').join(__dirname, 'pics.js'), 'utf8'))(win); const PICS = win.PICS, played = [];
+  const isStep = l => /^step /.test(l), tooLong = (what, s, n) => { if (s.length > n) throw new Error(`${what} is ${s.length} characters long, at most ${n}: ${s}`); };
+  const caps = (list, min = 3) => {
+    if (list.length < min || list.length > 9) throw new Error(`A diagram that plays needs ${min} to 9 steps, this one has ${list.length}: ${list[0] || ''}`);
+    list.forEach(c => { tooLong('A caption', c, 150); if (!/[.?!)"]$/.test(c)) throw new Error('A caption is a full sentence and ends with a full stop: ' + c); });
+    return `<ol class="caps">${list.map(c => `<li>${esc(c)}</li>`).join('')}</ol>`;
+  };
+
+  // A graph with steps:
+  //   node Client 0 0 user          column 0 to 2, row 0 to 3, then store|queue|user or a picture from pics.js
+  //   Client -> Queue               a way that messages can take, without a label
+  //   start Queue: a, b             what a node holds before the first step
+  //   step Caption. | Client -> Queue: job 3 | Queue: a, b, *job 3 | !Worker
+  // Actions: "A -> B: text" a message travels, "A -x B: text" it gets lost, "Node: a, *b, !c, ~d" the node now holds exactly this
+  // (* new or important, ! wrong, ~ faint), "Node: -" it is empty, "*Node" look here, "!Node" broken and "~Node" gone until "+Node".
+  function moving(lines) {
+    const N = [], E = [], S = [], at = n => { const i = N.findIndex(x => x.n === n); if (i < 0) throw new Error('This diagram has no node "' + n + '"'); return i; };
+    const items = s => s.trim() === '-' ? [] : s.split(', ').map(x => { const v = x.trim(); tooLong('An item', v.replace(/^[*!~]/, ''), 18); return v; });
+    let hold = [], look = [];
+    for (const l of lines) {
+      let m = l.match(/^node (.+?) (\d+(?:\.5)?) (\d+(?:\.5)?)(?: ([a-z][a-z0-9-]*))?$/);
+      if (m) {
+        const k = { store: 'database', queue: 'rows-3', user: 'user' }[m[4]] || m[4] || ''; if (k && !PICS[k]) throw new Error(`Unknown picture "${k}". See tools/pics.js for the names.`);
+        if (+m[2] > 2 || +m[3] > 3) throw new Error('A graph with steps has columns 0 to 2 and rows 0 to 3, so that it fits on a phone: ' + l);
+        tooLong('A name', m[1], 18); if (m[1].split(/[ -]/).some(w => w.length > 11)) throw new Error('A word in a name has at most 11 letters: ' + m[1]);
+        if (N.some(x => Math.abs(x.c - m[2]) < 1 && Math.abs(x.r - m[3]) < 1)) throw new Error('Two nodes stand on the same place: ' + l);
+        N.push({ n: m[1], c: +m[2], r: +m[3], k }); hold.push([]); look.push(''); continue;
+      }
+      if ((m = l.match(/^start (.+?): (.+)$/))) { hold[at(m[1])] = items(m[2]); continue; }
+      if ((m = l.match(/^step (.+)$/))) {
+        const [cap, ...acts] = m[1].split(' | '), before = JSON.stringify([hold, look]), hot = [], msg = []; hold = hold.slice(); look = look.slice();
+        for (const a of acts) {
+          let x;
+          if ((x = a.match(/^(.+?) -(>|x) (.+?)(?:: (.+))?$/))) { const i = at(x[1]), j = at(x[3]); if (!E.some(e => (e[0] === i && e[1] === j) || (e[0] === j && e[1] === i))) throw new Error(`No way from ${x[1]} to ${x[3]}. Add a line "${x[1]} -> ${x[3]}" above the steps.`); tooLong('A message', x[4] || '', 20); msg.push([i, j, x[4] || '', x[2] === 'x' ? 1 : 0]); }
+          else if ((x = a.match(/^([*!~+])(.+)$/)) && N.some(n => n.n === x[2])) { const i = at(x[2]); if (x[1] === '*') hot.push(i); else { const v = x[1] === '+' ? '' : x[1]; if (look[i] === v) throw new Error(`"${a}" changes nothing: ${cap}`); look[i] = v; } }
+          else if ((x = a.match(/^(.+?): (.+)$/))) { const i = at(x[1]), v = items(x[2]); if (v.length > 6) throw new Error('A node holds at most 6 items: ' + a); if (JSON.stringify(v) === JSON.stringify(hold[i])) throw new Error(`"${a}" changes nothing: ${cap}`); hold[i] = v; hot.push(i); }
+          else throw new Error('Unknown action: ' + a);
+        }
+        if (!msg.length && !hot.length && before === JSON.stringify([hold, look])) throw new Error('Nothing changes in this step: ' + cap);
+        S.push({ cap, v: hold, s: look, hot: [...new Set(hot)], m: msg }); continue;
+      }
+      m = l.match(/^(.+?) (-->|->) (.+?)$/); if (!m) fail('graph', l);
+      if (/: /.test(m[3])) throw new Error('In a graph with steps, arrows have no label. The messages in the steps say it: ' + l);
+      if (S.length) throw new Error('Put the arrows above the steps: ' + l);
+      const e = [at(m[1]), at(m[3]), m[2] === '-->' ? 1 : 0]; if (e[0] === e[1]) throw new Error('Graph arrow from a node to itself: ' + l);
+      const [p, q] = [N[e[0]], N[e[1]]], off = N.find(n => { if (n === p || n === q) return false; const dx = q.c - p.c, dy = q.r - p.r, t = ((n.c - p.c) * dx + (n.r - p.r) * dy) / (dx * dx + dy * dy); return t > 0 && t < 1 && Math.abs(p.c + t * dx - n.c) < .42 && Math.abs(p.r + t * dy - n.r) < .36; });
+      if (off) throw new Error(`Arrow ${p.n} -> ${q.n} crosses the box "${off.n}". Move a node.`); E.push(e);
+    }
+    const c0 = Math.min(...N.map(n => n.c)), r0 = Math.min(...N.map(n => n.r)), cols = Math.max(...N.map(n => n.c)) - c0 + 1;
+    played.push(S.map((s, i) => `${i + 1}. ${s.cap}\n${s.m.map(([a, b, t, x]) => `     ${N[a].n} ${x ? '-x' : '->'} ${N[b].n}${t ? ': ' + t : ''}\n`).join('')}     ${N.map((n, k) => `${s.s[k]}${n.n}[${s.v[k].join(', ')}]`).join('  ')}`).join('\n'));
+    const ol = caps(S.map(s => s.cap)), data = { e: E, s: S.map(s => ({ v: s.v, s: s.s, h: s.hot, m: s.m })) };
+    return `<div class="diagram mvd"><div class="mv" role="img" aria-label="Diagram: ${esc(N.map(n => n.n).join(', '))}" style="--cols:${cols * 2}" data-m="${esc(JSON.stringify(data))}">${N.map(n => `<div class="nd" style="grid-column:${(n.c - c0) * 2 + 1}/span 2;grid-row:${(n.r - r0) * 2 + 1}/span 2"><div class="nn">${n.k ? `<svg viewBox="0 0 24 24" aria-hidden="true">${PICS[n.k]}</svg>` : ''}<span>${esc(n.n)}</span></div><div class="its"></div></div>`).join('')}</div>${ol}</div>`;
+  }
+
   // graph: "node Name col row" (or "node Name col row store|user|queue"), then "A -> B: label" or "A --> B: label"
   function graph(lines) {
+    if (lines.some(isStep)) return moving(lines);
     const N = {}, E = [];
     for (const l of lines) {
       let m = l.match(/^node (.+?) (\d+(?:\.5)?) (\d+(?:\.5)?)(?: (store|user|queue|bad))?$/);
@@ -104,7 +161,9 @@ module.exports = esc => {
   const fields = lines => wrap('<div class="fields">' + lines.map(l => '<div>' + l.split(', ').map(p => { const m = p.match(/^(.+):(\d+(?:\.\d+)?)$/); if (!m) fail('fields', p); return `<span style="flex:${m[2]} 1 0">${esc(m[1])}</span>`; }).join('') + '</div>').join('') + '</div>');
 
   // timeline: optional "unit ms"; then "Row: start-end label; start-end label"
+  // With steps, a clock moves: "step 12 What happens at this moment."
   function timeline(lines) {
+    const steps = lines.filter(isStep).map(l => { const m = l.match(/^step ([\d.]+) (.+)$/); if (!m) fail('timeline', l); return [+m[1], m[2]]; }); lines = lines.filter(l => !isStep(l));
     let unit = ''; const R = [];
     for (const l of lines) {
       let m = l.match(/^unit (.*)$/); if (m) { unit = ' ' + m[1]; continue; }
@@ -113,7 +172,9 @@ module.exports = esc => {
     }
     const end = Math.max(...R.flatMap(r => r.s.map(s => s.b))), step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].find(s => end / s <= 8) || end;
     const ticks = []; for (let t = 0; t <= end; t += step) ticks.push(t);
-    return wrap(`<div class="tl">${R.map(r => `<strong>${esc(r.n)}</strong><div>${r.s.map(s => `<span class="${s.bad ? 'bad' : ''}${(s.b - s.a) / end < 0.06 && s.t.length < 4 ? ' tiny' : ''}" title="${esc(s.t)}" style="left:${num(s.a / end * 100)}%;width:${num((s.b - s.a) / end * 100)}%">${esc(s.t)}</span>`).join('')}</div>`).join('')}<strong></strong><div class="ax">${ticks.map(t => `<i style="left:${num(t / end * 100)}%">${t}${t === ticks[ticks.length - 1] ? unit : ''}</i>`).join('')}</div></div>`);
+    steps.forEach(([t], i) => { if (t > end || (i && t <= steps[i - 1][0])) throw new Error('The times of the steps must grow and stay inside the timeline: step ' + t); });
+    if (steps.length) played.push(steps.map(([t, c], i) => `${i + 1}. at ${t}${unit}: ${c}`).join('\n'));
+    return wrap(`<div class="tl"${steps.length ? ` data-t="${steps.map(s => num(s[0] / end * 100)).join()}" data-at="${esc(steps.map(s => s[0] + unit).join('|'))}"` : ''}>${R.map(r => `<strong>${esc(r.n)}</strong><div>${r.s.map(s => `<span class="${s.bad ? 'bad' : ''}${(s.b - s.a) / end < 0.06 && s.t.length < 4 ? ' tiny' : ''}" title="${esc(s.t)}" style="left:${num(s.a / end * 100)}%;width:${num((s.b - s.a) / end * 100)}%">${esc(s.t)}</span>`).join('')}</div>`).join('')}<strong></strong><div class="ax">${ticks.map(t => `<i style="left:${num(t / end * 100)}%">${t}${t === ticks[ticks.length - 1] ? unit : ''}</i>`).join('')}</div></div>${steps.length ? caps(steps.map(s => s[1])) : ''}`);
   }
 
   // tree: two spaces of indent per level
@@ -130,7 +191,8 @@ module.exports = esc => {
   }
 
   // cells: a row of boxes such as an array, partition or buffer; "Label: a, b, *c" (* highlights)
-  const cells = lines => wrap('<div class="cells">' + lines.map(l => { const m = l.match(/^(.*?): (.+)$/); if (!m) fail('cells', l); return `<strong>${esc(m[1])}</strong><div>${m[2].split(', ').map(c => c[0] === '*' ? `<span class="on">${esc(c.slice(1))}</span>` : `<span>${esc(c)}</span>`).join('')}</div>`; }).join('') + '</div>');
+  // With steps, the rows appear one after the other: as many "step Caption." lines as rows, in the same order.
+  const cells = all => { const steps = all.filter(isStep).map(l => l.slice(5)), lines = all.filter(l => !isStep(l)); if (steps.length && steps.length !== lines.length) throw new Error(`Cells with steps need one step for each row: ${lines.length} rows, ${steps.length} steps`); if (steps.length) played.push(steps.map((c, i) => `${i + 1}. ${c}\n     ${lines[i]}`).join('\n')); return wrap(`<div class="cells${steps.length ? ' rowplay' : ''}">` + lines.map(l => { const m = l.match(/^(.*?): (.+)$/); if (!m) fail('cells', l); return `<strong>${esc(m[1])}</strong><div>${m[2].split(', ').map(c => c[0] === '*' ? `<span class="on">${esc(c.slice(1))}</span>` : `<span>${esc(c)}</span>`).join('')}</div>`; }).join('') + '</div>' + (steps.length ? caps(steps) : '')); };
 
-  return { graph, layers, bars, fields, timeline, tree, cells };
+  return { played, graph, layers, bars, fields, timeline, tree, cells };
 };

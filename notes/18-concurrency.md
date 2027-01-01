@@ -58,17 +58,27 @@ The 22 GB surprises people. The kernel only **reserves** the addresses of each s
 ## Creating a process: fork, exec and copy-on-write
 On Linux a new program starts in two steps, for example when a shell runs `ls`.
 
-1. The shell calls `fork()`. The kernel makes a child process: a new process ID, a copy of the file descriptor table, and a copy of the **page table** (the map from the addresses of the program to real RAM). It does **not** copy the memory itself.
-2. Both processes now point to the same RAM pages, and the kernel marks the writable private pages read-only.
+1. The shell calls `fork()`. The kernel makes a child process: a new process ID, a copy of the file descriptor table (the list of its open files), and a copy of the **page table** (the map from the addresses of the program to real RAM). It does **not** copy the memory itself.
+2. Both processes now point to the same RAM pages, and the kernel marks the writable private pages read-only. So it will notice the first write.
 3. `fork()` returns twice: the child gets 0, the parent gets the ID of the child.
-4. If one of them writes to a shared page, the CPU raises a page fault. The kernel copies that single page, makes both copies writable, and repeats the write. This is **copy-on-write**.
+4. If one of them writes to a shared page, the CPU raises a page fault. The kernel copies that single page, gives the writable copy to the writer, and repeats the write. The other process keeps the old page. This is **copy-on-write**.
 5. The child calls `exec("ls")`. The kernel throws away the old memory map and loads the new program. The process ID and the open files stay (except files marked close-on-exec).
 6. The parent calls `wait()` to read the exit code. Until then, the dead child stays as a **zombie** entry.
 
-```cells
-After fork, parent: *page A, *page B, *page C
-After fork, child: *same A, *same B, *same C
-Child writes to B: page A shared, copy of B, page C shared
+```graph
+node Parent 0 0 server
+node Child 0 1 copy
+node RAM 1 0.5 memory-stick
+Parent -> Child
+Parent -> RAM
+Child -> RAM
+start Parent: page A, page B, page C
+start RAM: page A, page B, page C
+step The parent uses three pages of RAM. Its page table points to them. | *Parent
+step fork() copies only the page table. Both processes point to the same three pages, which are read-only now. | Parent -> Child: page table | Child: page A, page B, page C
+step The child wants to write to page B. It is read-only, so the CPU stops it with a page fault. | Child -x RAM: write to B
+step The kernel copies this one page. The child now uses its own B and repeats the write. | Child -> RAM: write to B | RAM: page A, page B, page C, *B of the child | Child: page A, *own copy of B, page C
+step Later the parent writes to the old B. Nobody else uses it any more, so no second copy is needed. | Parent -> RAM: write to B | RAM: page A, *page B, page C, B of the child
 ```
 
 **When it goes wrong.** Redis saves its data with `fork()`: the child writes a snapshot while the parent keeps serving. With 10 GB of data, the memory use grows only by the pages that change during the save. If writes touch 30% of the pages, about 3 GB extra is needed. A server with 12 GB of RAM can then be killed by the out-of-memory killer, although "the data is only 10 GB".
@@ -130,14 +140,27 @@ The **timer interrupt** is the special one. It arrives 100 to 1,000 times per se
 ## The scheduler
 Each core has a **run queue**: the threads that could run now. Every thread is in one of these states:
 
+- **Ready**: it could run, but it has no core at the moment.
+- **Running**: it is on a core.
+- **Sleeping**: it waits for I/O, a lock or a timer.
+
+Here are three threads on one core. W is a web thread, A and B compute all the time:
+
 ```graph
 node Ready 0 0 queue
-node Running 1 0
-node Sleeping 1 1
-Ready -> Running: chosen
-Running -> Ready: time is over
-Running -> Sleeping: waits for I/O or a lock
-Sleeping -> Ready: woken up
+node Running 1 0 cpu
+node Sleeping 1 1 moon
+Ready -> Running
+Running -> Sleeping
+Sleeping -> Ready
+start Ready: A, B
+start Running: W
+step W runs. A and B are ready too, but there is only one core. | *Running
+step W wants to read from the network, but no data is there. It goes to sleep and needs no CPU time. | Running -> Sleeping: W | Running: - | Sleeping: *W
+step The core is free, so the scheduler chooses a ready thread: A. | Ready -> Running: A | Ready: B | Running: *A
+step A never waits by itself. The timer interrupt ends its turn, and B gets the core. | Running -> Ready: A | Ready: *A | Running: *B
+step Data for W arrives, and an interrupt wakes W up. It is ready now, but it does not run yet. | Sleeping -> Ready: W | Sleeping: - | Ready: A, *W
+step The scheduler chooses W, because W has used little CPU time. B must go back and wait. | Ready -> Running: W | Ready: A, *B | Running: *W
 ```
 
 Sleeping threads cost no CPU time. 10,000 sleeping threads are only memory. 10,000 **ready** threads are a problem.
@@ -145,7 +168,7 @@ Sleeping threads cost no CPU time. 10,000 sleeping threads are only memory. 10,0
 **How it chooses.** For normal threads, Linux aims for fairness.
 
 - **CFS** (the default from 2.6.23 until 6.5) gave each thread a **virtual runtime**: CPU time used, scaled by its priority. It always ran the thread with the smallest value.
-- **EEVDF** began to replace CFS in kernel 6.6. For each thread it tracks the **lag**: the CPU time it should have received minus what it did receive. Only threads with a lag of zero or more are **eligible**. Among them it picks the earliest **virtual deadline**. A thread that asks for a short time slice gets an earlier deadline, so it runs sooner but for less time.
+- **EEVDF** began to replace CFS in kernel 6.6. For each thread it tracks the **lag**: the CPU time it should have received minus what it did receive. Example: after 10 ms, two equal threads should have 5 ms each. A got 7 ms, so its lag is -2. B got 3 ms, so its lag is +2. Only threads with a lag of zero or more are **eligible**, which means that they may be chosen. Here that is B. Among the eligible ones it picks the earliest **virtual deadline**. A thread that asks for a short time slice gets an earlier deadline, so it runs sooner but for less time.
 
 Threads of real-time classes (`SCHED_FIFO`, `SCHED_RR`) always run before all normal ones. **nice** values from -20 to 19 change the weight of a normal thread.
 
@@ -153,11 +176,11 @@ A small example. Threads A and B both want the CPU all the time, with equal weig
 
 ```timeline
 unit ms
-Core: 0-3 A; 3-5 B; 5-6 W; 6-9 A; 9-12 B
+Core: 0-3 A; 3-5 B; 5-6 W; 6-9 B; 9-12 A
 W: 0-5 sleeps; 5-6 runs; 6-12 sleeps
 ```
 
-W has used little CPU time so far, so its virtual runtime is not ahead of the others. And it needs only a short run. So it gets the core quickly after waking. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
+W has used little CPU time so far, so its virtual runtime is not ahead of the others. And it needs only a short run. So it gets the core quickly after waking. Then B goes on before A, because B has had only 2 ms so far, and A has had 3. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
 
 ## What a context switch saves, and what it really costs
 A **context switch** replaces the running thread on a core.
@@ -181,7 +204,7 @@ vmstat 1                              # column r: threads that run or want to ru
 Many involuntary switches and `r` far above the number of cores mean too many busy threads. Many voluntary switches with low CPU often mean lock waits or many tiny I/O calls.
 
 ## CPU limits in containers: throttling
-A container limit of "0.5 CPU" is not half a core. It is a **time budget**. In cgroup v2 the file `cpu.max` holds two numbers, quota and period. The default period is 100,000 µs, so 0.5 CPU is `50000 100000`: 50 ms of CPU time in each 100 ms. When the budget is used, **all** threads of the container stop until the next period.
+A container limit of "0.5 CPU" is not half a core. It is a **time budget**. The processes of a container belong to a group with limits, a **cgroup**, and the kernel enforces them. In cgroup v2 the file `cpu.max` holds two numbers, quota and period. The default period is 100,000 µs, so 0.5 CPU is `50000 100000`: 50 ms of CPU time in each 100 ms. When the budget is used, **all** threads of the container stop until the next period.
 
 This was measured with that limit and one busy loop. The loop saw a gap of about 50 ms in every period, and `cpu.stat` showed 10 of 11 periods throttled:
 
@@ -322,6 +345,11 @@ if free:
 unit ms
 User 1: 0-1 locked: free?; 1-4 thinks yes; 4-5 locked: minus 1
 User 2: 1-2 locked: free?; 2-5 thinks yes; 5-6! locked: minus 1
+step 0 One seat is left. User 1 takes the lock, sees a free seat and gives the lock back.
+step 1 User 2 gets the lock. The seat is still free, because user 1 has only looked so far.
+step 2 Now both believe that the seat is theirs. Nobody holds the lock at this moment.
+step 4 User 1 takes the lock again and subtracts one. No seat is left.
+step 5 User 2 does the same, without looking again. The number of seats is now -1.
 ```
 
 With one seat, the result is -1. Two atomic steps in a row are not one atomic step. The lock must cover the **whole decision**, from the read on which you decide to the write.
@@ -365,7 +393,7 @@ Story: In March 2021 GitHub signed all users out. In rare cases, a background th
 A **lock** (also **mutex**, from "mutual exclusion") lets one thread at a time into a critical section. But a lock is itself a variable in memory. Two threads could both read "free" and both write "taken". So how can a lock be built? The hardware must help first.
 
 ## Layer 1: atomic instructions
-An **atomic** operation happens completely or not at all, and no other core can see a middle state. On modern CPUs, the core takes the 64-byte cache line that holds the variable into its own cache in exclusive state, does the read, change and write, and does not give the line away in between. (The lesson "Cache coherence: MSI, MESI, MOESI and MESIF" in CPU Caches and Memory shows these states.)
+An **atomic** operation happens completely or not at all, and no other core can see a middle state. On modern CPUs, the core takes the 64-byte cache line that holds the variable into its own cache in exclusive state (no other core has a copy then), does the read, change and write, and does not give the line away in between. (The lesson "Cache coherence: MSI, MESI, MOESI and MESIF" in CPU Caches and Memory shows these states.)
 
 | Instruction | What it does as one step | x86-64 | ARM64 |
 |---|---|---|---|
@@ -379,7 +407,7 @@ ARM had only the LL/SC pair at first, and added the single instructions in versi
 CAS is the most general one. With it you can build any update: read the old value, compute the new one, and try to swap. If somebody was faster, try again.
 
 ## Layer 2: the spinlock
-The simplest lock tries again and again until it wins.
+The simplest lock tries again and again until it wins. `exchange(true)` writes "taken" and returns what was there before. If that was `false`, the lock was free and is ours now. (The `memory_order` words are explained in the lesson on memory ordering. You can skip them here.)
 
 ```cpp
 #include <atomic>
@@ -445,7 +473,7 @@ public:
 
 **The fast path (no competition).** `lock()` changes 0 to 1 with one CAS. `unlock()` changes 1 to 0 with one exchange. No system call. In a test with one thread, lock, one addition and unlock took about 15 ns with this class and 17 ns with `std::mutex`.
 
-**The slow path (somebody has it).**
+**The slow path (somebody has it).** A thread that wakes up does not know if others still sleep. So it takes the lock with 2 and not with 1. At worst, one wake-up call is made for nothing.
 
 ```seq
 Thread A -> Lock word: CAS 0 to 1, success
@@ -555,6 +583,25 @@ Three reasons, and each is enough alone:
 2. **A stolen condition.** Consumer 1 is notified. Before it gets the mutex, consumer 2 arrives, locks and takes the item. Consumer 1 now finds an empty queue.
 3. **The wrong wake-up.** With `notify_all`, ten threads wake up for one item. Nine must go back to sleep.
 
+The second reason surprises most people, so here it is step by step:
+
+```graph
+node Producer 0 0 package
+node Queue 1 0 queue
+node Consumer 1 0 1 user
+node Consumer 2 1 1 user
+Producer -> Queue
+Producer -> Consumer 1
+Consumer 1 -> Queue
+Consumer 2 -> Queue
+start Consumer 1: sleeps in wait
+step The queue is empty. Consumer 1 sleeps in wait. It has released the mutex. | *Consumer 1
+step The producer adds item 7 and sends a notification. Consumer 1 is awake, but it must get the mutex first. | Producer -> Queue: item 7 | Producer -> Consumer 1: notify | Queue: *item 7 | Consumer 1: wants the mutex
+step Consumer 2 arrives at this moment. It is faster, gets the mutex and takes the item. | Queue -> Consumer 2: item 7 | Queue: - | Consumer 2: *item 7
+step Now consumer 1 gets the mutex. With "if", it does not look again and takes from an empty queue: an error. | Consumer 1: !takes from empty
+step With "while", it looks again, finds nothing and goes back to sleep. Nothing bad happens. | Consumer 1: sleeps in wait
+```
+
 ## The lost wake-up
 ```python
 # WRONG: the change and the check are not protected by the same lock
@@ -578,6 +625,10 @@ A **semaphore** is a counter of permits. `acquire` takes one, or waits if there 
 After A and B acquire: A, B, *free
 C acquires, D must wait: A, B, C
 A releases, D continues: D, B, C
+step Three permits are free. So three threads may come in.
+step A and B call acquire. Each of them takes one permit, and one is left.
+step C takes the last one. D calls acquire too, but there is no permit, so D goes to sleep.
+step A is finished and calls release. Its permit is free again, so D wakes up and takes it.
 ```
 
 | | Mutex | Semaphore |
@@ -592,6 +643,8 @@ A semaphore with one permit looks like a mutex, but it has no owner. So nobody c
 **A common bug**: the code acquires, then an exception skips the release. One permit is lost each time. After N errors, everything waits forever, and the CPU is idle. Put the release into `finally`.
 
 ## Latch and barrier
+A **latch** is a gate with a counter. It opens when the counter reaches zero, and then it stays open. A **barrier** is a meeting point. Each thread waits there until all have arrived, and then all go on together.
+
 | | Latch | Barrier |
 |---|---|---|
 | Question | "Have these N things finished?" | "Has everybody reached this line?" |
@@ -637,7 +690,7 @@ Look at this program. Both variables start at 0. Can both threads read 0?
 | `x = 1` | `y = 1` |
 | `r1 = y` | `r2 = x` |
 
-In every order you can write down, one of the two stores comes first, so at least one thread should read 1. This test ran 200,000 times on a normal Intel laptop, in C++:
+In every order you can write down, one of the two stores comes first, so at least one thread should read 1. This test ran 200,000 times on a normal Intel laptop, in C++. The three lines differ only in how much order the program asks for, from the weakest to the strongest (the names are explained below):
 
 | Ordering used for the accesses | Both read 0 |
 |---|---|
@@ -682,7 +735,7 @@ You get it from:
 - Starting a thread, before everything in that thread. Everything in a thread, before a successful `join` on it.
 - Putting an item in a concurrent queue, before taking it out.
 
-It is transitive. This is the useful part: one synchronised variable carries all earlier normal writes with it.
+It is transitive: if A happens-before B, and B happens-before C, then A happens-before C. This is the useful part, because one synchronised variable carries all earlier normal writes with it.
 
 ```seq
 Thread 1 -> Memory: data = 42, a plain write
@@ -872,9 +925,15 @@ Start, top on the left: *A, B, C
 Thread 1 reads top = A, next = B, then it is paused: *A, B, C
 Thread 2 pops A, pops B, frees B, pushes A again: *A, C
 Thread 1 continues, CAS from A to B succeeds: *B (freed memory), ?
+step The stack holds A, B and C. The variable top points to A.
+step Thread 1 wants to pop A. It notes "top is A, the next one is B". Then it is paused.
+step Thread 2 pops A and B, frees the memory of B, and pushes A again. The top is A once more.
+step Thread 1 asks "is the top still A?" Yes. So it makes B the top, but B is freed memory and C is lost.
 ```
 
 The top is A again, so the CAS works, although the world changed. The stack now points to freed memory.
+
+There are two ways out. Either the CAS can see that something happened (the version counter), or the memory of a node is not used again as long as another thread may still look at it (all others):
 
 | Solution | Idea |
 |---|---|
@@ -952,7 +1011,7 @@ Fix: Separate the two needs. Use shards for statistics. For the limit, give each
 All five problems look the same from outside: the system is slow or silent, and nothing is broken. The CPU use tells them apart.
 
 ## Deadlock
-A **deadlock** is a circle of threads, each waiting for something the next one holds. Nobody can move, forever. The lesson on concurrency in System Design has the picture with two transfers. It needs four conditions **at the same time**:
+A **deadlock** is a circle of threads, each waiting for something the next one holds. Nobody can move, forever. It needs four conditions **at the same time**:
 
 | Condition | Meaning | How to break it |
 |---|---|---|
@@ -962,6 +1021,29 @@ A **deadlock** is a circle of threads, each waiting for something the next one h
 | Circular wait | A waits for B, B waits for A | **One fixed order for all locks** |
 
 The classic example is a money transfer that locks the sender first. Transfer 1 goes from account 1 to 2, transfer 2 from 2 to 1.
+
+```graph
+node Transfer 1 0 0.5 banknote
+node Account 1 1 0 lock
+node Account 2 1 1 lock
+node Transfer 2 2 0.5 banknote
+Transfer 1 -> Account 1
+Transfer 1 -> Account 2
+Transfer 2 -> Account 1
+Transfer 2 -> Account 2
+start Account 1: free
+start Account 2: free
+step Transfer 1 moves money from account 1 to 2. It locks the sender first, account 1. | Transfer 1 -> Account 1: lock | Account 1: *locked by T1 | Transfer 1: has 1
+step At the same time, transfer 2 moves money from 2 to 1. Its sender is account 2. | Transfer 2 -> Account 2: lock | Account 2: *locked by T2 | Transfer 2: has 2
+step Transfer 1 now needs account 2 as well. It is locked, so transfer 1 waits and keeps account 1. | Transfer 1 -x Account 2: lock | Transfer 1: has 1, !waits for 2
+step Transfer 2 needs account 1 and waits too. Each one waits for the other, so nobody can ever go on. | Transfer 2 -x Account 1: lock | Transfer 2: has 2, !waits for 1
+step The fix, from the start again: everybody locks the lower number first. Transfer 1 gets account 1. | Transfer 1 -> Account 1: lock | Account 1: locked by T1 | Account 2: free | Transfer 1: has 1 | Transfer 2: -
+step Transfer 2 must also begin with account 1. It waits, but it holds nothing. So account 2 stays free. | Transfer 2 -x Account 1: lock | Transfer 2: waits for 1
+step Transfer 1 can lock account 2 and move the money. | Transfer 1 -> Account 2: lock | Account 2: *locked by T1 | Transfer 1: has 1, has 2
+step It gives both locks back. Now transfer 2 locks 1 and then 2, and finishes too. | Transfer 1: done | Transfer 2 -> Account 1: lock | Transfer 2 -> Account 2: lock | Account 1: *locked by T2 | Account 2: *locked by T2 | Transfer 2: has 1, has 2
+```
+
+The Python and Java versions do what the second half shows: they sort the two accounts by their number before they lock them. In C++, `std::scoped_lock` takes both locks without a deadlock by itself:
 
 ```python
 import threading
@@ -1040,7 +1122,7 @@ The usual cause is `tryLock` with an immediate retry. In distributed systems it 
 **Starvation** means that one thread never gets its turn, while others do. A writer waits behind an endless stream of readers. A low-priority job never runs. Small jobs wait behind huge ones in one queue. Fixes: fair locks, writer preference, ageing (priority grows with waiting time), and separate queues for separate kinds of work.
 
 ## Lock convoy
-A **convoy** forms when a lock is needed often and held for a moment. One owner is descheduled, 50 threads queue up. From then on, each release wakes a sleeping thread. The wake-up takes 5 µs, the work takes 0.5 µs. The line never disappears, although the lock would be nearly free without it.
+A **convoy** forms when a lock is needed often and held for a moment. One owner loses its core while it holds the lock, and 50 threads queue up. From then on, each release wakes a sleeping thread. The wake-up takes 5 µs, the work takes 0.5 µs. So most of the time the lock only waits for its next owner to wake up. Meanwhile the first threads come back and join the line again. It never disappears, although the lock would be nearly free without it.
 
 You see many context switches, low CPU use and low throughput. Locks that allow barging reduce it. The real fix is to need the lock less often: collect 100 items locally, and lock once.
 
@@ -1052,6 +1134,11 @@ unit ms
 Low: 0-2 takes the lock; 2-14! holds it, not running; 14-15 releases
 Medium: 2-14 long computation
 High: 3-15! waits for the lock; 15-17 runs
+step 0 Low runs and takes the lock.
+step 2 Medium is more important than Low and needs no lock. It takes the core, and Low stops with the lock in its hand.
+step 3 High wakes up and needs the lock. It must wait for Low. But Low cannot run, because Medium has the core.
+step 14 Medium is finished. Only now can Low run again, finish its work and release the lock.
+step 15 High gets the lock at last. It waited 12 ms, most of it for Medium, which never used the lock.
 ```
 
 The cure is **priority inheritance**: while High waits, Low temporarily gets High's priority, finishes and releases the lock. On Linux, a `pthread` mutex can be created with `PTHREAD_PRIO_INHERIT`.
@@ -1199,7 +1286,7 @@ Producer -> Queue: put 3
 - *What if the producer must not wait?* Then use `offer` with a timeout and reject. For a web request, a fast "try later" is better than a request that hangs.
 
 ## Readers and writers
-Many threads read, few write. Readers may work together, a writer must be alone. This version prefers writers: a waiting writer stops new readers from entering, so it cannot starve.
+Many threads read, few write. Readers may work together, a writer must be alone. This version prefers writers: a waiting writer stops new readers from entering, so it cannot starve. Three values describe the state: how many readers are inside, if a writer is inside, and how many writers wait.
 
 ```python
 import threading
@@ -1278,17 +1365,32 @@ Why is `notify_all` needed in `release_write`? The waiters are of two kinds, and
 With strict writer preference, the readers can starve if writers never stop. Say this aloud in an interview: each choice starves somebody under some load.
 
 ## Dining philosophers
-Five people sit at a round table with five forks, one between each pair. Each needs both neighbouring forks to eat. If everybody takes the left fork first, everybody waits for the right one: a deadlock with five participants.
+Five people sit at a round table with five forks, one between each pair. Each needs both neighbouring forks to eat. If everybody takes the left fork first, everybody waits for the right one: a deadlock with five participants. The picture has only three people and three forks. The circle is the same:
 
 ```graph
 node P0 0 0 user
-node Fork 1 1 0
+node Fork 1 1 0 utensils
 node P1 2 0 user
-node Fork 2 2 1
+node Fork 2 2 1 utensils
 node P2 1 1 user
-P0 -> Fork 1: wants, P1 has it
-P1 -> Fork 2: wants, P2 has it
-P2 --> P0: and so on, a circle
+node Fork 0 0 1 utensils
+P0 -> Fork 0
+P0 -> Fork 1
+P1 -> Fork 1
+P1 -> Fork 2
+P2 -> Fork 2
+P2 -> Fork 0
+start Fork 0: free
+start Fork 1: free
+start Fork 2: free
+step All are hungry at the same moment, and each one takes the left fork. | P0 -> Fork 0: take | P1 -> Fork 1: take | P2 -> Fork 2: take | Fork 0: P0 has it | Fork 1: P1 has it | Fork 2: P2 has it | P0: has 0 | P1: has 1 | P2: has 2
+step Now each one wants the right fork. But the neighbour holds it. | P0 -x Fork 1: take | P1 -x Fork 2: take | P2 -x Fork 0: take | P0: has 0, !waits for 1 | P1: has 1, !waits for 2 | P2: has 2, !waits for 0
+step Nobody gives a fork back before eating. So all of them wait for ever. | *P0 | *P1 | *P2
+step The fix, from the start again: the lower number first. P0 takes fork 0 and P1 takes fork 1, as before. | P0 -> Fork 0: take | P1 -> Fork 1: take | Fork 2: free | P0: has 0 | P1: has 1 | P2: -
+step P2 needs forks 2 and 0. It must begin with 0, which is taken. So P2 waits with empty hands. | P2 -x Fork 0: take | P2: waits for 0
+step That is why fork 2 is still free. P1 takes it and eats. | P1 -> Fork 2: take | Fork 2: P1 has it | P1: *eats with 1 and 2
+step P1 puts both forks back. Now P0 gets fork 1 and eats. | P0 -> Fork 1: take | P1: has eaten | Fork 2: free | Fork 1: P0 has it | P0: *eats with 0 and 1
+step P0 puts its forks back. P2 takes 0, then 2, and eats as well. | P2 -> Fork 0: take | P2 -> Fork 2: take | P0: has eaten | Fork 1: free | Fork 0: P2 has it | Fork 2: P2 has it | P2: *eats with 0 and 2
 ```
 
 The fix is a global order: always take the fork with the **lower number** first. Philosopher 4 needs forks 4 and 0, so this one takes 0 first, unlike the others. The circle cannot close.
@@ -1544,6 +1646,9 @@ A cache that drops the **least recently used** entry when it is full. The trap: 
 Capacity 3, newest on the left: C, B, A
 get A moves it to the front: *A, C, B
 put D, B is the oldest and leaves: *D, A, C
+step The cache is full. C was used last. A was not used for the longest time, so A would leave next.
+step Somebody reads A. This makes A the newest entry. So a read has changed the shared order.
+step D needs a place. B is the oldest now and leaves. Without the read, A would have left.
 ```
 
 ```python
@@ -1704,6 +1809,25 @@ An exception inside a task does not appear anywhere until somebody asks the futu
 3. Only if the queue is **full**, start a thread up to the maximum.
 4. If that is also reached: reject.
 
+Take a core size of 2, a maximum of 4 and a queue with 2 places. Seven tasks arrive, and none of them finishes for a while:
+
+```graph
+node Caller 0 0.5 user
+node Threads 1 0 cpu
+node Queue 1 1 queue
+Caller -> Threads
+Caller -> Queue
+Queue -> Threads
+step Tasks 1 and 2 arrive. There are fewer threads than the core size, so each task starts a thread. | Caller -> Threads: tasks 1 and 2 | Threads: *runs 1, *runs 2
+step Tasks 3 and 4 arrive. Four threads would be allowed, but the pool fills the queue first. | Caller -> Queue: tasks 3 and 4 | Queue: *task 3, *task 4
+step Task 5 finds a full queue. Only now does the pool start a third thread, and it runs task 5 at once. | Caller -> Threads: task 5 | Threads: runs 1, runs 2, *runs 5
+step Task 6 starts the fourth thread. Tasks 3 and 4 came earlier, but they still wait. | Caller -> Threads: task 6 | Threads: runs 1, runs 2, runs 5, *runs 6
+step Task 7 finds a full queue and the maximum number of threads. It is rejected. | Caller -x Queue: task 7
+step Later, one thread finishes task 1. It takes the oldest task from the queue, task 3. | Queue -> Threads: task 3 | Queue: task 4 | Threads: *runs 3, runs 2, runs 5, runs 6
+```
+
+This program shows the same numbers:
+
 ```java
 import java.util.concurrent.*;
 public class PoolGrowth {
@@ -1776,10 +1900,31 @@ Shared pool, payment calls: 0-2 normal; 2-10! hang
 Shared pool, search: 0-3 normal; 3-10! no free worker
 Own pools, payment calls: 0-2 normal; 2-10! hang, pool of 20 is full, fail fast
 Own pools, search: 0-10 normal, uses its own 40 workers
+step 1 All calls work normally in both designs.
+step 2 The payment service hangs. In the shared pool, each new payment call now keeps one more worker busy.
+step 3 All shared workers hang in payment calls. Search itself is healthy, but it finds no free worker.
+step 6 With own pools, only the 20 payment workers are stuck. New payment calls fail fast, and search goes on.
 ```
 
 ## Pool deadlock
 A task in the pool submits a second task to the **same** pool and waits for it. If all workers do this, no worker is left for the second tasks.
+
+```graph
+node Worker 1 0 0 cpu
+node Worker 2 0 1 cpu
+node Queue 1 0.5 queue
+Queue -> Worker 1
+Queue -> Worker 2
+start Queue: P1, P2
+step The pool has two workers. They take the tasks P1 and P2, so both are busy now. | Queue -> Worker 1: P1 | Queue -> Worker 2: P2 | Queue: - | Worker 1: *P1 | Worker 2: *P2
+step P1 submits a child task to the same pool and waits for its result. The child goes into the queue. | Worker 1 -> Queue: child of P1 | Queue: *child of P1 | Worker 1: P1, !waits
+step P2 does the same. | Worker 2 -> Queue: child of P2 | Queue: child of P1, *child of P2 | Worker 2: P2, !waits
+step The children wait for a free worker. The workers wait for the children. Nothing moves any more. | *Queue | *Worker 1 | *Worker 2
+step One fix: after submitting, P1 and P2 do not wait. They leave a callback for the result and end. | Worker 1: - | Worker 2: -
+step So both workers are free again, and they run the children. | Queue -> Worker 1: child of P1 | Queue -> Worker 2: child of P2 | Queue: - | Worker 1: *child of P1 | Worker 2: *child of P2
+```
+
+This program builds the same situation:
 
 ```python
 import threading
@@ -1809,7 +1954,7 @@ Java's `ForkJoinPool` works this way, for example for parallel streams. A second
 It does not help if the tasks are few and large, if all of them need the same lock or database, or if they block their OS threads.
 
 ## More cores do not always help
-**Amdahl's law**: if a part `s` of the work must run alone, then N workers give at most `1 / (s + (1 - s) / N)`. With s = 3%, the limit is 33 times, even with endless cores.
+**Amdahl's law**: if a part `s` of the work must run alone, then N workers give at most `1 / (s + (1 - s) / N)`. With s = 3%, the limit is 1 / 0.03 = 33 times, even with endless cores.
 
 The **Universal Scalability Law** (Neil Gunther) adds a second cost: workers must also exchange data with each other, and the number of pairs grows with the square of N:
 
@@ -1845,6 +1990,8 @@ A socket has a **receive buffer** in the kernel. A `read()` has two phases: wait
 
 - **Blocking or non-blocking**: what does `read()` do if the buffer is empty? A blocking socket puts the thread to sleep. A non-blocking one returns at once with the error `EAGAIN`, which means "nothing now, try later".
 - **Synchronous or asynchronous**: who does the copy? With a synchronous call, your thread does it inside `read()`. With an asynchronous one, you hand over a buffer, and the system tells you when it is **filled**.
+
+Think of a parcel. Readiness means: "Your parcel is at the post office, come and fetch it." Completion means: "Your parcel is already on your table."
 
 | Model | Waits for data | Copies | Example |
 |---|---|---|---|
@@ -1883,13 +2030,20 @@ All three ask: "which of these sockets are ready?".
 - `epoll_wait` returns only the ready list.
 
 ```graph
-node Your program 0 0
+node Your program 0 0 server
 node Interest list 1 0 store
-node Ready list 1 1 queue
-node TCP in the kernel 2 1
-Your program -> Interest list: epoll_ctl
-TCP in the kernel -> Ready list: data came
-Ready list -> Your program: epoll_wait
+node Ready list 0 1 queue
+node TCP in the kernel 1 1 network
+Your program -> Interest list
+TCP in the kernel -> Ready list
+Ready list -> Your program
+step With epoll_ctl, the program registers each socket once. The kernel remembers them. | Your program -> Interest list: add 5, 7 and 9 | Interest list: *socket 5, *socket 7, *socket 9
+step No data is there. The program calls epoll_wait and sleeps. | Your program: ~sleeps
+step Data for socket 7 arrives. TCP puts socket 7 on the ready list. | TCP in the kernel -> Ready list: socket 7 | TCP in the kernel: *data for 7 | Ready list: *socket 7
+step epoll_wait returns with socket 7 only. Nobody had to check the sockets 5 and 9. | Ready list -> Your program: socket 7 | Your program: *reads 7
+step The program has read all the data of socket 7, so this socket is not ready any more. | TCP in the kernel: - | Ready list: - | Your program: works on 7
+step Meanwhile data for 5 and 9 arrives. Both sockets wait in the ready list. | TCP in the kernel -> Ready list: 5 and 9 | TCP in the kernel: *data for 5, *data for 9 | Ready list: *socket 5, *socket 9
+step The next epoll_wait returns both at once, and the program does not sleep at all. | Ready list -> Your program: 5 and 9 | Your program: *reads 5, *reads 9
 ```
 
 ```bars
@@ -1902,6 +2056,8 @@ So the cost of epoll depends on the **active** connections, not on all of them. 
 Two limits. epoll does not work with normal files on disk: `epoll_ctl` refuses them, because a file always counts as ready. A read from a slow disk still blocks the thread. Event loops therefore send file work to a small thread pool. And for a few busy connections, epoll is no faster than plain blocking threads.
 
 ## Level triggered and edge triggered
+A socket has received 2,000 bytes, and your program reads only 1,000 of them. Does the next `epoll_wait` tell you about the rest? That depends on the mode:
+
 | | Level triggered (default) | Edge triggered (`EPOLLET`) |
 |---|---|---|
 | Reports | "There **is** data", each time you ask | "New data **arrived**", once |
@@ -2048,6 +2204,8 @@ The usual suspects:
 **How to notice**: measure the **loop lag**. A timer should fire every 100 ms. Record how late it is. Python prints callbacks slower than 100 ms in debug mode (`PYTHONASYNCIODEBUG=1`), and Node has `perf_hooks.monitorEventLoopDelay()`.
 
 ## The four models
+The last model in the table, **M:N**, puts many light threads on a few OS threads. The next section explains it. Java calls such an OS thread a **carrier**.
+
 | | Thread per request | One event loop | Several loops (multi-reactor) | Many light threads on few OS threads (M:N) |
 |---|---|---|---|---|
 | Examples | Classic Tomcat, Gunicorn sync workers | Node.js, Redis commands, one `asyncio` process | nginx, Netty, Envoy | Go, Java virtual threads, Erlang |
@@ -2171,14 +2329,23 @@ print(page.resume("Asha"))         # ('wait', ('get_orders', 'Asha'))
 print(page.resume([11, 12]))       # ('done', 'page of Asha with [11, 12]')
 ```
 
+Here is the same run, together with the event loop that calls `resume`:
+
 ```graph
-node State 0 0 0
-node State 1 1 0
-node State 2 2 0
-node Finished 3 0
-State 0 -> State 1: await user
-State 1 -> State 2: await orders
-State 2 -> Finished: return
+node Event loop 0 0 refresh-cw
+node Coroutine object 0 1 box
+node Services 1 0 server
+Event loop -> Coroutine object
+Event loop -> Services
+start Coroutine object: state 0, user_id 7
+step Calling the function only creates this object. None of its lines has run yet. | *Coroutine object
+step The loop calls resume. The function runs up to its first await. | Event loop -> Coroutine object: resume | Coroutine object: *state 1, user_id 7
+step There it returns to the loop and says what it waits for. The loop sends the request. | Coroutine object -> Event loop: wait for user | Event loop -> Services: get_user 7
+step The object only lies in memory now. The thread is free, and the loop runs other coroutines. | Event loop: *others run
+step The answer arrives. The loop calls resume again, and the function goes on after the first await. | Services -> Event loop: Asha | Event loop: - | Event loop -> Coroutine object: resume, Asha | Coroutine object: *state 2, user_id 7, *user Asha
+step The function needs the orders, so it pauses a second time. Its variables stay in the object. | Coroutine object -> Event loop: wait for orders | Event loop -> Services: get_orders Asha
+step The orders arrive, and the loop calls resume for the last time. | Services -> Event loop: orders 11 and 12 | Event loop -> Coroutine object: resume, orders
+step The function returns the finished page. Now the object is not needed any more. | Coroutine object -> Event loop: page of Asha | Coroutine object: *done
 ```
 
 C#, Rust and C++20 compilers create such a machine from the source. Python and JavaScript keep a frame object with the position. The cost is one small object per paused call, not a thread with a stack.
@@ -2231,7 +2398,7 @@ Rules:
 Give a **deadline** to the whole request, not a new timeout to each step. With three calls and "2 s each", the user can wait for 6 seconds. With a deadline of 2 seconds, each step gets what is left. Go passes this in a `context.Context`; gRPC sends it to the next service.
 
 ## Structured concurrency
-"Start a task and forget it" causes three bugs: its error is never seen, it continues after the request is over, and in Python it can even disappear, because the event loop keeps only a weak reference to a task.
+"Start a task and forget it" causes three bugs: its error is never seen, it continues after the request is over, and in Python it can even disappear, because the event loop keeps only a weak reference to a task. Such a reference does not stop the garbage collector from deleting the task.
 
 **Structured concurrency** has one rule: tasks live inside a block, and the block ends only when all of them have ended. If one fails, the others are cancelled.
 
@@ -2330,7 +2497,7 @@ Locks protect data that everybody can reach. Two other models avoid the question
 |---|---|---|
 | Shared memory | Data is shared, locks protect it | Java, C++, Python threads |
 | **Actor** | Each actor owns its data and has a mailbox. It handles one message at a time | Erlang, Elixir, Akka |
-| **CSP** (channels) | Independent tasks, connected by channels. The channel has the name, not the receiver | Go, Kotlin channels |
+| **CSP** (communicating sequential processes, with channels) | Independent tasks, connected by channels. The channel has the name, not the receiver | Go, Kotlin channels |
 
 The Go community has a sentence for it: "Do not communicate by sharing memory; instead, share memory by communicating."
 
@@ -2451,7 +2618,7 @@ A Go channel is a queue with a lock and two waiting lists.
 | Unbuffered | Waits until a receiver takes it. The two meet | Waits for a sender |
 | Buffered with room | Puts the value in and continues | Takes the oldest |
 | Buffered and full | Waits: backpressure | Takes the oldest |
-| Closed | **Panic** | Gives the rest, then zero values at once |
+| Closed | **Panic**: the program crashes if nobody handles it | Gives the rest, then zero values (0, an empty string) at once |
 
 `select` waits for several channels at the same time, for example for a result or a timeout. A frequent bug is the **goroutine leak**: a goroutine sends its result to a channel, but the receiver gave up after a timeout. The sender waits forever. A buffer of one place solves it.
 
@@ -2494,6 +2661,8 @@ Server B, own lock -> Seat 12: free, so book
 Even with one server you may have several processes: Gunicorn with 4 workers, a Node cluster, or the old and the new version during a deployment. So the decision must happen where the data is: in the database. Storage Engines explains how row locks and row versions work inside. Here is what your code does with them.
 
 ## Three ways to be safe in the database
+**Pessimistic** means: a conflict will come, so lock first. **Optimistic** means: a conflict is unlikely, so work without a lock, but check at the end that nobody was faster.
+
 ```sql
 -- 1. Atomic update: the check and the change are one statement
 UPDATE seats SET user_id = 7 WHERE id = 12 AND user_id IS NULL;   -- 1 row: yours, 0 rows: taken
@@ -2515,7 +2684,7 @@ UPDATE docs SET title = 'New', version = 8 WHERE id = 5 AND version = 7;   -- 0 
 | A conflict costs | Waiting | Doing the work again |
 | Danger | Long locks, deadlocks | Many retries on a hot row |
 | Across user thinking time | No: never hold a lock while a person types | Yes: send the version to the browser and back |
-| In HTTP | | `ETag` and `If-Match`, answer 412 on conflict |
+| In HTTP | | The server sends a version as `ETag`, the client sends it back as `If-Match`. Answer 412 on conflict |
 
 A runnable optimistic update with a retry limit. Four threads each add 1 to the same row 50 times:
 
@@ -2574,7 +2743,26 @@ Two copies that arrive at the same moment are also safe: the second insert waits
 3. The lock expires. Server B gets it and starts to write.
 4. A wakes up. It does not know that time has passed, and writes too.
 
-A check "do I still have the lock?" before each write does not close the hole, because A can stop between the check and the write. The safe solution is a **fencing token**: each new owner gets a higher number, every write carries it, and the **storage** refuses a number lower than one it has already seen. System Design has the picture in the lesson on building blocks, and Distributed Systems From the Inside covers leases and consensus.
+A check "do I still have the lock?" before each write does not close the hole, because A can stop between the check and the write. The safe solution is a **fencing token**: each new owner gets a higher number, every write carries it, and the **storage** refuses a number lower than one it has already seen.
+
+```graph
+node Server A 0 0.5 server
+node Lock service 1 0 lock
+node Storage 1 1 store
+node Server B 2 0.5 server
+Lock service -> Server A
+Lock service -> Server B
+Server A -> Storage
+Server B -> Storage
+step Server A gets the lock for 30 seconds, and with it the number 33. | Lock service -> Server A: lock, number 33 | Lock service: A, number 33 | Server A: *has the lock, number 33
+step A stops for 40 seconds, in the middle of its work. It will not notice that. | ~Server A
+step After 30 seconds the lock expires. Server B gets it, with the next number, 34. | Lock service -> Server B: lock, number 34 | Lock service: *B, *number 34 | Server B: *has the lock, number 34
+step B writes. The storage checks the number 34 and remembers it. | Server B -> Storage: write, 34 | Storage: *data of B, *highest 34
+step A wakes up and still believes that it has the lock. It wants to go on with its work. | +Server A | Server A: !has the lock?, number 33
+step The write of A carries 33. The storage has already seen 34, so it refuses. The data of B is safe. | Server A -x Storage: write, 33 | Storage: data of B, highest 34
+```
+
+Distributed Systems From the Inside covers leases (locks with an expiry time) and consensus (how several servers agree on one owner).
 
 Ask what the lock is for. If it only avoids double work, such as sending a report twice, a simple Redis lock is fine. If a mistake destroys data, use a fencing token or a constraint in the database.
 
@@ -2768,7 +2956,7 @@ The real limits of a server:
 WhatsApp reported in 2012 that one server held 2,277,845 open sockets, with 24 logical CPUs and about 103 GB of RAM. That is about 45 KB of RAM per connection.
 
 ## Worked example 1: a request and response API
-Given: 3,000 requests per second at the peak. Each takes 120 ms, of which 4 ms is CPU and 10 ms is time with a database connection. Machines have 8 cores.
+Given: 3,000 requests per second at the peak. Each takes 120 ms, of which 4 ms is CPU and 10 ms is time with a database connection. Machines have 8 cores. The first line uses Little's law: requests in progress = requests per second × time for each.
 
 ```
 In progress:      3,000 x 0.120 s = 360 requests       (Little's law)
@@ -4206,7 +4394,7 @@ int main() {
 ## 3. A scheduler for delayed tasks
 **Task.** `schedule(delay, fn)` runs `fn` after the delay. One thread, no sleeping in small steps, tasks can be cancelled.
 
-A heap keeps the earliest task on top. The thread waits **exactly until that time**. The key case: a new task is **earlier** than the one we wait for. Then `schedule` must wake the thread, so that it waits for a shorter time.
+A heap keeps the earliest task on top. The thread waits **exactly until that time**. The key case: a new task is **earlier** than the one we wait for. Then `schedule` must wake the thread, so that it waits for a shorter time. Example: the thread sleeps until second 10. At second 2, a task for second 5 arrives. Without the wake-up, it would run 5 seconds late.
 
 ```python
 import heapq, itertools, threading, time
@@ -4283,7 +4471,7 @@ assert s.close()                                           # does not wait 60 se
 
 Divide the buckets among 16 locks. Two threads disturb each other only if their keys belong to the same stripe. The difficult part is the resize: it changes everything, so it takes **all locks, always in the same order**.
 
-The number of buckets is always a power of two and at least the number of stripes. So the lowest bits of the hash choose the stripe, and a key keeps its stripe after each resize.
+The number of buckets is always a power of two and at least the number of stripes. So the lowest bits of the hash choose the stripe, and a key keeps its stripe after each resize. Example: a key with the hash 37 is in bucket 5 of 16, in bucket 5 of 32, and in bucket 37 of 64. Its lock is always number 5, because 37 modulo 16 is 5.
 
 ```java
 import java.util.*;
@@ -4890,7 +5078,7 @@ class Poller implements Runnable {
 }
 ```
 
-**What goes wrong.** Nothing connects the write in `stop` with the read in the loop. There is no happens-before between them. The JIT (the compiler inside the running JVM) may see that the loop never changes `running`, read it once, and turn the loop into `while (true)`. It often works in a test and hangs only when the method is hot.
+**What goes wrong.** Nothing connects the write in `stop` with the read in the loop. There is no happens-before between them. The JIT (the compiler inside the running JVM) may see that the loop never changes `running`, read it once, and turn the loop into `while (true)`. It often works in a test and hangs only when the method is hot, which means that its code runs so often that the JIT compiles it.
 
 | Main thread | Poller |
 |---|---|

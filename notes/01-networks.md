@@ -1,6 +1,8 @@
 # Computer Networks
 > Layers, IP addressing, routing, NAT, load balancers and how to debug a broken connection.
 @@lesson The layer model, and why interviewers ask about it
+Opening one web page needs many jobs, from writing the request to sending bits through a cable. A network splits them into **layers**. Each layer does one job and uses the layer below it.
+
 Layers exist so each piece of networking can change without breaking the others. Your HTTP code does not care whether the packet travels over Wi-Fi or fibre.
 
 | OSI layer | TCP/IP layer | Unit | Examples | Typical failure |
@@ -11,10 +13,10 @@ Layers exist so each piece of networking can change without breaking the others.
 | 2 Data link | Link | Frame | Ethernet, Wi-Fi, ARP | Wrong VLAN, ARP failure |
 | 1 Physical | Link | Bits | Cable, radio | Cable unplugged |
 
-TLS sits between transport and application. People place it at layer 5 or 6, but it does not map cleanly to OSI. Saying that is a better answer than arguing for one number.
+TLS, the encryption in HTTPS, sits between transport and application. People place it at layer 5 or 6, but it does not map cleanly to OSI. Saying that is a better answer than arguing for one number.
 
 ## Encapsulation
-Each layer wraps the data from the layer above with its own header:
+Each layer wraps the data from the layer above with its own **header**, a few bytes of information that this layer needs. This is **encapsulation**:
 
 ```fields
 HTTP request:100
@@ -39,7 +41,9 @@ To remember the order: message, program, computer, next device.
 A router reads up to the IP header, picks the next hop, and builds a **new Ethernet frame** for that hop. So MAC addresses change at every hop, while IP addresses stay the same end to end (unless NAT rewrites them).
 
 ## MTU and fragmentation
-Ethernet normally carries up to **1500 bytes** of IP packet (the MTU). Subtract 20 bytes of IPv4 header and 20 of TCP header and you get 1460 bytes, the usual maximum segment size (MSS). VPNs and overlay networks add headers, which reduces the usable size. A classic symptom: small requests work, large responses hang.
+Ethernet normally carries up to **1500 bytes** of IP packet. This limit is the **MTU** (maximum transmission unit). Subtract 20 bytes of IPv4 header and 20 of TCP header and you get 1460 bytes. That is the usual **MSS** (maximum segment size), the most data that one TCP segment can carry.
+
+VPNs and overlay networks put each packet inside another packet. The extra headers need space, so less is left for your data. If a full-size packet no longer fits, it may be split into smaller pieces (**fragmentation**) or dropped. A classic symptom: small requests work, large responses hang.
 
 The same 1500 bytes, first without and then with a tunnel (numbers are bytes, widths are not to scale). The example is WireGuard over IPv4, which adds 60 bytes:
 
@@ -57,7 +61,7 @@ Fix: Write down one test per layer and run them in order: `dig` for the name, `n
 ```
 
 @@lesson IP addresses, subnets and private networks
-An IPv4 address is 32 bits. **CIDR notation** says how many leading bits identify the network. In `10.0.1.0/24`, 24 bits are network and 8 are host.
+An IPv4 address is 32 bits, written as four numbers, for example `10.0.1.5`. The first bits name the network, also called a **subnet**. The rest name one device in it, the **host**. **CIDR notation** says how many leading bits identify the network. In `10.0.1.0/24`, 24 bits are network and 8 are host.
 
 The prefix moves the border between the network part and the host part:
 
@@ -72,9 +76,9 @@ The prefix moves the border between the network part and the host part:
 | /32 | 1 | A single host in a firewall rule |
 | /28 | 16 | Tiny subnet |
 | /24 | 256 | Common subnet size |
-| /16 | 65,536 | A whole VPC |
+| /16 | 65,536 | A whole VPC, your private network in a cloud |
 
-Formula: total addresses = 2^(32 − prefix). In a traditional subnet two are reserved, the network and broadcast addresses, so a /24 has 254 usable hosts. AWS reserves **5** per subnet, giving 251.
+Formula: total addresses = 2^(32 − prefix). The prefix is the number after the slash. In a traditional subnet two are reserved: the first is the network address, and the last is the **broadcast** address, which reaches every host. So a /24 has 254 usable hosts. AWS reserves **5** per subnet, giving 251.
 
 ## Private ranges
 These are not routed on the public internet:
@@ -88,31 +92,46 @@ Also know `127.0.0.0/8` (loopback) and `169.254.0.0/16` (link local, used by clo
 > Common real bug: a service in a container listens on `127.0.0.1`, so nothing outside the container can reach it. Bind to `0.0.0.0` instead.
 
 ## NAT
-Many private hosts share one public IP. The NAT device rewrites the source IP and port, and keeps a table to reverse the change for replies.
+On the internet, a reply to a private address would not find its way back. With **NAT** (network address translation), many private hosts share one public IP. The NAT device rewrites the source IP and port, and keeps a table to reverse the change for replies.
+
+But what if two laptops use the same port?
 
 ```graph
-node Laptop A .5 0 0 user
-node Laptop B .6 0 1 user
-node NAT router 1 0.5
-node Server 2 0.5
-Laptop A .5 -> NAT router: from port 51000
-Laptop B .6 -> NAT router: from port 51000
-NAT router -> Server: ports 40001 and 40002
+node Laptop A 0 0 laptop
+node Laptop B 1 0 laptop
+node NAT router 0.5 1 router
+node Server 0.5 2 server
+Laptop A -> NAT router
+Laptop B -> NAT router
+NAT router -> Server
+start Laptop A: 10.0.1.5
+start Laptop B: 10.0.1.6
+start NAT router: 203.0.113.9
+step Laptop A opens a connection to the server. It uses its local port 51000. | Laptop A -> NAT router: from 10.0.1.5:51000
+step The router picks its public port 40001 and notes who owns it. The packet leaves with the router's own address. | NAT router -> Server: from port 40001 | NAT router: 203.0.113.9, *40001 = A:51000 | Server: 203.0.113.9:40001
+step Laptop B happens to use port 51000 too. | Laptop B -> NAT router: from 10.0.1.6:51000
+step B gets another public port, 40002. The server sees two connections from one address. | NAT router -> Server: from port 40002 | NAT router: 203.0.113.9, 40001 = A:51000, *40002 = B:51000 | Server: 203.0.113.9:40001, 203.0.113.9:40002
+step The server answers the second connection. It knows only the public address and port. | Server -> NAT router: to port 40002
+step The router looks in its table. Port 40002 belongs to B, so it writes B's address back. A gets nothing. | NAT router -> Laptop B: to 10.0.1.6:51000 | Laptop B: 10.0.1.6, *reply
 ```
 
-Both laptops happen to use source port 51000. The router gives each connection its own public port, so the replies can be separated:
+The full table:
 
 | Inside | Outside | Remote |
 |---|---|---|
 | 10.0.1.5:51000 | 203.0.113.9:40001 | 198.51.100.7:443 |
 | 10.0.1.6:51000 | 203.0.113.9:40002 | 198.51.100.7:443 |
 
-An entry is removed after some idle time. A long quiet connection can therefore die without either side noticing. Keepalive messages prevent it.
+An entry is removed after some idle time. A long quiet connection can therefore die without either side noticing. Keepalive messages, small packets that keep the entry in use, prevent it.
 
-Consequences: outsiders cannot start a connection to a private host without port forwarding, many users can appear as one IP (so rate limiting by IP is crude), and a busy NAT can **run out of ports**.
+Consequences:
+
+- Outsiders cannot start a connection to a private host without port forwarding, a fixed entry in the table.
+- Many users can appear as one IP, so rate limiting by IP is crude.
+- A busy NAT can **run out of ports**.
 
 ## IPv6
-128 bits, for example `2001:db8::1`. There are enough addresses that NAT is not needed to conserve them. Hosts still need firewalls.
+An IPv6 address has 128 bits, for example `2001:db8::1`. There are enough addresses that NAT is not needed to conserve them. Hosts still need firewalls.
 
 ```real
 Where: A hospital booking app on a cloud server. The server has a private address such as `10.0.1.5`, the load balancer has a public one, and hundreds of patients on the hospital's own Wi-Fi share one public address through NAT.
@@ -123,10 +142,10 @@ Story: On 25 November 2019, RIPE NCC, the registry for Europe and the Middle Eas
 
 @@lesson Switching, routing and ARP
 ## Same network or not?
-When your machine sends a packet it applies its subnet mask to the destination:
+Your laptop `10.0.1.5` sends one packet to a printer in the same room and one to `8.8.8.8`. Each frame needs a **MAC address**, the hardware address of a network card. But whose? The laptop compares the destination with its own address. The **subnet mask** (here `/24`) says how many bits must be equal:
 
-1. **Same subnet**: find the destination's MAC address with ARP and send directly.
-2. **Different subnet**: send the frame to the **default gateway's** MAC. The IP destination is still the final host.
+1. **Same subnet**: find the destination's MAC address with **ARP**, a question to all devices in the subnet, and send directly.
+2. **Different subnet**: send the frame to the MAC of the **default gateway**, the router to all other networks. The IP destination is still the final host.
 
 ```graph
 node Laptop 10.0.1.5 0 0.5 user
@@ -141,7 +160,7 @@ Gateway 10.0.1.1 -> Server 8.8.8.8: routed on
 ARP is a broadcast: "Who has 10.0.1.1? Tell 10.0.1.5." The answer is cached. What happens when that cache entry gets old, or nobody answers, is in "Joining a network: DHCP, ARP and what IPv6 changes".
 
 ## Routing
-Routers choose the **longest matching prefix**. Given these routes:
+A route says "addresses that start like this go there". If several match, routers choose the **longest matching prefix**. Given these routes:
 
 ```
 0.0.0.0/0      -> internet gateway
@@ -149,12 +168,12 @@ Routers choose the **longest matching prefix**. Given these routes:
 10.0.5.0/24    -> vpn
 ```
 
-a packet to `10.0.5.9` goes to the VPN, because /24 is more specific than /16.
+a packet to `10.0.5.9` matches all three lines. It goes to the VPN, because /24 is more specific than /16 and /0.
 
 Between organisations, routes are exchanged with **BGP**. Inside one organisation, protocols such as OSPF are used.
 
 ## Public and private subnets in the cloud
-- A **public subnet** has a route to an internet gateway.
+- A **public subnet** has a route to an **internet gateway**, the way between your cloud network and the internet.
 - A **private subnet** does not. It reaches out through a NAT gateway, traditionally placed in a public subnet. (AWS now also has a "regional" NAT gateway that needs no public subnet.)
 - Put load balancers in public subnets, and applications and databases in private ones.
 
@@ -190,6 +209,8 @@ Story: On 2 June 2019, Google Cloud maintenance automation stopped network contr
 
 @@lesson Load balancers, proxies and CDNs
 ## Layer 4 vs layer 7
+One server can be overloaded or fail. So you run several, and a **load balancer** in front of them shares the work between them. A layer 4 (L4) balancer sees only addresses and ports. A layer 7 (L7) balancer reads the HTTP request itself:
+
 | | L4 load balancer | L7 load balancer |
 |---|---|---|
 | Sees | IPs, ports, TCP/UDP | URLs, headers, cookies |
@@ -211,7 +232,7 @@ L7, server 3: *r3, *r6
 ```
 
 ## Algorithms
-- **Round robin**: simple, fine when requests cost about the same.
+- **Round robin**: each server in turn. Simple, fine when requests cost about the same.
 - **Least connections**: better when request durations vary.
 - **IP or key hash**: keeps a client on the same server, but load can be uneven.
 - **Consistent hashing**: adding or removing a node moves only a small share of keys. Used for caches.
@@ -219,10 +240,29 @@ L7, server 3: *r3, *r6
 How balancers keep their state and find healthy servers is in the distributed systems topic, "Load balancing and discovery from the inside".
 
 ## Health checks
-A *liveness* check asks "should this process be restarted?" A *readiness* check asks "should it receive traffic now?" Do not make liveness depend on the database: a database blip would restart your whole fleet.
+A *liveness* check asks "should this process be restarted?" A *readiness* check asks "should it receive traffic now?" Do not make liveness depend on the database: a database blip (a fault of a few seconds) would restart your whole fleet.
+
+```graph
+node Checker 0.5 0 heart
+node App 1 0 1 server
+node App 2 1 1 server
+node Database 0.5 2 store
+Checker -> App 1
+Checker -> App 2
+App 1 -> Database
+App 2 -> Database
+step The checker asks each app "are you alive?". Here the apps say yes only if they can reach the database. | Checker -> App 1: alive? | Checker -> App 2: alive? | App 1: running | App 2: running
+step The database does not answer for some seconds. The apps themselves have no fault. | !Database
+step The next checks fail in both apps, because each of them tests the same database. | App 1 -> Checker: no | App 2 -> Checker: no
+step A failed liveness check means "restart". So all apps are stopped at the same time. | !App 1 | !App 2 | App 1: !restarting | App 2: !restarting
+step The database is back, but no app is ready. A fault of seconds has become a full outage. | +Database | *App 1 | *App 2
+step Now the fix: the liveness check tests only the process itself. The database has the same fault again. | +App 1 | +App 2 | App 1: running | App 2: running | !Database
+step Both apps say yes, so nothing is restarted. Only requests that need the database fail. | App 1 -> Checker: yes | App 2 -> Checker: yes
+step The database is back, and both apps work again at once. | +Database | App 1 -> Database: query | App 2 -> Database: query
+```
 
 ## Forward and reverse proxy
-A **forward proxy** acts for clients (a corporate proxy). A **reverse proxy** acts for servers (Nginx, an API gateway). Behind one, the backend sees the proxy's IP, so the client IP is passed in `X-Forwarded-For`. Clients can forge that header, so only trust values added by your own proxies.
+A proxy passes messages on between two sides. A **forward proxy** acts for clients (a corporate proxy). A **reverse proxy** acts for servers (Nginx, an API gateway). Behind a reverse proxy, the backend sees the proxy's IP, so the client IP is passed in the header `X-Forwarded-For`. Clients can forge that header, so only trust values added by your own proxies.
 
 ```graph
 node Employees 0 0 user
@@ -238,7 +278,7 @@ Reverse proxy -> Your app: hides the server
 ```
 
 ## CDN
-Edge servers cache content near users, cutting distance and the load on the **origin**, which is your own server. Prefer **versioned file names** (`app.3f9c.js`) with long cache times over purging.
+A CDN (content delivery network) has servers in many cities. These **edge** servers cache content near users, cutting distance and the load on the **origin**, which is your own server. Prefer **versioned file names** (`app.3f9c.js`) with long cache times over purging, which means deleting the old copy everywhere.
 
 ```seq
 User A -> Edge: GET /app.3f9c.js
@@ -260,6 +300,8 @@ Story: GitHub published its own layer 4 balancer, GLB Director. It uses rendezvo
 
 @@lesson Latency numbers and debugging a connection
 ## Orders of magnitude worth remembering
+**Latency** is the time for one item. **Bandwidth** is how much fits per second. A **round trip** is the way to the other machine and back.
+
 | Operation | Rough time |
 |---|---|
 | Main memory read | 100 ns |
@@ -268,7 +310,7 @@ Story: GitHub published its own layer 4 balancer, GLB Director. It uses rendezvo
 | Round trip between nearby zones | 1 to 2 ms |
 | Round trip across an ocean | 70 to 230 ms: about 80 ms from the US east coast to London, 220 ms to Singapore (Azure, July 2026) |
 
-**Latency** is the time for one item. **Bandwidth** is how much fits per second. More bandwidth does not help a chatty protocol: 20 sequential calls at 150 ms is 3 seconds however fat the pipe.
+More bandwidth does not help a chatty protocol, which needs many small questions and answers: 20 calls of 150 ms, one after the other, take 3 seconds on any line.
 
 Four calls of 150 ms each. The bandwidth is the same in both rows:
 
@@ -322,6 +364,11 @@ TCP: 30-80 1 round trip
 TLS: 80-130 1 round trip
 HTTP: 130-240 round trip + server work
 Browser: 240-340 parse and paint
+step 0 The browser knows only a name. DNS must first tell it the IP address.
+step 30 Now the address is known. TCP opens a connection, and that costs one round trip of 50 ms.
+step 80 TLS checks the certificate and agrees on keys. This is one more round trip, and no page yet.
+step 130 Only now the real request leaves. It needs 50 ms for the trip and 60 ms of work on the server.
+step 240 The HTML has arrived. The browser reads it and draws the page.
 ```
 
 A second request on the same connection skips the first three rows. That is why connection reuse matters so much.
@@ -360,13 +407,29 @@ Your laptop `192.168.1.20` requests a page from `203.0.113.10`. The home router 
 4. **Data link**: the destination is on another network, so the frame is addressed to the MAC of the router, not of the server. A check value (FCS) goes at the end.
 5. **Physical**: the network card sends the bits.
 
-```flow
-Laptop > Switch > Home router > ISP routers > Server
+Now follow the frame on its way. What changes, and what stays?
+
+```graph
+node Laptop 0 0 laptop
+node Switch 1 0 ethernet-port
+node Home router 1 1 router
+node ISP router 1 2 router
+node Server 0 2 server
+Laptop -> Switch
+Switch -> Home router
+Home router -> ISP router
+ISP router -> Server
+step The server is in another network. So the frame goes to the router's MAC, and the packet inside goes to the server's IP. | Laptop: *frame to router, from 192.168.1.20, to 203.0.113.10, TTL 64
+step The switch looks at the MAC address and passes the frame on. It changes nothing. | Laptop -> Switch: frame | Laptop: - | Switch: frame to router, from 192.168.1.20, to 203.0.113.10, TTL 64
+step The home router builds a new frame for the next link. It also writes its public address as the source (NAT) and lowers the TTL. | Switch -> Home router: frame | Switch: - | Home router: *frame to ISP, *from public IP, to 203.0.113.10, *TTL 63
+step The ISP router builds a new frame too, and lowers the TTL again. It does not touch the IP addresses. | Home router -> ISP router: new frame | Home router: - | ISP router: *frame to server, from public IP, to 203.0.113.10, *TTL 62
+step The server sees its own IP as the destination. Of the four addresses, only this one was the same on the whole way. | ISP router -> Server: new frame | ISP router: - | Server: frame to server, from public IP, *to 203.0.113.10, TTL 62
+step The server removes the headers one by one and gives the request to the program on port 80. | Server: *GET / on port 80
 ```
 
-At each device:
+On a real path there are several ISP routers. At each device:
 
-- The **switch** reads only the destination MAC and forwards the frame. It changes nothing.
+- The **switch** looks only at the MAC addresses. It forwards the frame by the destination MAC and changes nothing.
 - The **home router** removes the frame, lowers the TTL by 1, rewrites the source address (NAT), and builds a new frame for the next link.
 - Each **ISP router** also lowers the TTL and builds a new frame.
 - The **server** removes one header per layer. IP says "protocol 6", so the data goes to TCP. Port 80 says which program gets it. This is **decapsulation**.
@@ -391,7 +454,7 @@ Every header names the next one:
 | TCP or UDP | Destination port | 53 DNS, 443 HTTPS |
 
 ## Error checks at more than one layer
-Ethernet uses a CRC and drops a damaged frame without telling anyone. The IPv4 checksum covers only the IP header. The TCP checksum covers the header and the data from end to end. Ethernet does not resend. TCP notices the missing data and sends it again. (Wi-Fi is different: it does resend lost frames on the radio link.)
+Ethernet uses a CRC, a check value calculated from all bits, and drops a damaged frame without telling anyone. The IPv4 checksum covers only the IP header. The TCP checksum covers the header and the data from end to end. Ethernet does not resend. TCP notices the missing data and sends it again. (Wi-Fi is different: it does resend lost frames on the radio link.)
 
 ## Common mistakes
 - Saying a router "works with MAC addresses only". It uses the IP address to decide, and MAC addresses to deliver on each link.
@@ -407,10 +470,10 @@ Fix: Explain the layers before touching a rule. The MAC belongs to the last rout
 ```
 
 @@lesson Subnetting by hand: worked problems
-You can solve almost every subnet question with one idea: the **block size**.
+You can solve almost every subnet question with one idea: the **block size**. It is the distance from the start of one subnet to the start of the next. For example, /26 networks start at .0, .64, .128 and .192, so the block size is 64.
 
 ## The method
-1. Find the octet where the prefix ends. /26 ends in the 4th octet, /20 in the 3rd.
+1. Find the octet where the prefix ends. An **octet** is one of the four numbers in the address, and each has 8 bits. /26 ends in the 4th octet, /20 in the 3rd.
 2. Block size = 256 minus the mask value in that octet.
 3. The network address is the largest multiple of the block size that is not above the address.
 4. The broadcast address is the last address before the next block.
@@ -456,7 +519,7 @@ Broadcast .127: *0, *1, 1, 1, 1, 1, 1, 1
 The two highlighted bits belong to the network. They are equal in every address of the block.
 
 ## Problem 2: 10.20.37.200/20
-The prefix ends in the 3rd octet: 16 bits, then 4 more. The mask is 255.255.240.0 and the block size is 16. In the 3rd octet, 37 falls between 32 and 48.
+The prefix ends in the 3rd octet: 16 bits, then 4 more. Four 1-bits at the front of an octet, `11110000`, are 240. So the mask is 255.255.240.0 and the block size is 256 − 240 = 16. In the 3rd octet, 37 falls between 32 and 48.
 
 - Network: `10.20.32.0`
 - Broadcast: `10.20.47.255` (one before `10.20.48.0`)
@@ -497,7 +560,7 @@ Host A is `10.1.1.10/25` and host B is `10.1.1.200/25`. The block size is 128. A
 `10.4.0.0/24`, `10.4.1.0/24`, `10.4.2.0/24` and `10.4.3.0/24` can be written as one route: `10.4.0.0/22`. Four networks remove 2 bits, and the first one must start on a multiple of 4. This is **route summarisation**. It keeps routing tables small.
 
 ## In real work
-- Plan VPC ranges so that they **do not overlap**. Two networks with the same range cannot simply be peered.
+- Plan VPC ranges so that they **do not overlap**. Two networks with the same range cannot be peered (joined directly), because an address would exist on both sides.
 - Kubernetes can use many addresses, because in some network plugins every pod takes one from the subnet.
 - AWS reserves 5 addresses in each subnet, so a /28 there gives 11, not 14.
 
@@ -514,6 +577,8 @@ Story: Slack wrote that managing address ranges over hundreds of AWS accounts be
 When a laptop joins Wi-Fi it has a MAC address and nothing else. It needs four values: an IP address, a subnet mask, a default gateway and a DNS server. **DHCP** supplies them.
 
 ## DORA step by step
+Four messages are enough: **D**iscover, **O**ffer, **R**equest, **A**CK. The first letters give the name DORA.
+
 ```seq
 Laptop -> DHCP server: DISCOVER (broadcast)
 DHCP server --> Laptop: OFFER 192.168.1.20
@@ -547,7 +612,7 @@ Now the laptop wants to reach its gateway `192.168.1.1`. It knows the IP but nee
 
 1. Look in the ARP cache.
 2. If it is missing, broadcast to `ff:ff:ff:ff:ff:ff`: "Who has 192.168.1.1?"
-3. Every device in the subnet receives it. Only the owner replies, normally with a unicast frame.
+3. Every device in the subnet receives it. Only the owner replies, normally with a **unicast** frame, which goes to one device only.
 4. Store the answer for a short time and send the waiting packet.
 
 ```seq
@@ -595,16 +660,27 @@ After a server is replaced and the new one has the same IP, neighbours may use t
 - **ARP spoofing**: ARP has no authentication. An attacker says "I am the gateway" and receives the traffic. Defences are Dynamic ARP Inspection on switches, and TLS so that the captured data is unreadable.
 - **Gratuitous ARP**: a device announces its own address without being asked. Failover systems use this to move a virtual IP to a standby server quickly.
 
+How one false reply redirects the traffic of a laptop:
+
 ```graph
-node Laptop 0 0 user
-node Gateway 2 0
-node Attacker 1 1 bad
-Laptop --> Gateway: normal path
-Laptop -> Attacker: real traffic
-Attacker -> Gateway: passes it on
+node Laptop 0 0 laptop
+node Gateway 1 0 router
+node Attacker 0.5 1 user-x
+Laptop -> Gateway
+Laptop -> Attacker
+Attacker -> Gateway
+start Laptop: gateway = MAC G
+start Gateway: MAC G
+start Attacker: MAC X
+step Normal: the laptop has the right MAC address in its ARP table. Its traffic goes directly to the gateway. | Laptop -> Gateway: my traffic
+step The attacker sends an ARP reply that nobody asked for: "The gateway is at MAC X". | Attacker -> Laptop: gateway is MAC X
+step ARP asks for no proof. The laptop believes the message and replaces the right entry. | Laptop: !gateway = MAC X
+step From now on, frames for the gateway go to the attacker, who can read and change them. | Laptop -> Attacker: my traffic | Attacker: MAC X, !my traffic
+step The attacker passes them on. The internet still works, so the laptop notices nothing. | Attacker -> Gateway: my traffic | Attacker: MAC X
+step The same again, now with Dynamic ARP Inspection. The switch knows who owns which address and drops the false reply. | Laptop: gateway = MAC G | Attacker -x Laptop: gateway is MAC X
 ```
 
-After the false ARP reply, the laptop sends to the MAC of the attacker. It notices nothing, because the attacker forwards the traffic.
+This lie catches only what the laptop **sends**. To read the answers too, the attacker tells the gateway a second lie: "The laptop is at MAC X".
 
 ## What IPv6 changes
 | | IPv4 | IPv6 |
@@ -659,7 +735,7 @@ This is an example. What it tells you:
 A failed ping does not prove that a host is down. Many firewalls block ICMP. A successful ping does not prove that your service works either. Test the port with `nc -vz host 443`.
 
 ## How traceroute finds every hop
-The **TTL** field (called Hop Limit in IPv6) stops packets from circling forever. Each router lowers it by 1. The router that gets it to 0 drops the packet and sends back "time exceeded". Traceroute uses this on purpose.
+The **TTL** field (called Hop Limit in IPv6) stops packets from circling forever. Each router lowers it by 1. The router that gets it to 0 drops the packet and sends back "time exceeded". Traceroute uses this on purpose. A packet with TTL 1 ends at the first router, and one with TTL 2 at the second. So each error message shows the address of one more router (one more **hop**).
 
 ```seq
 You -> Router 1: packet with TTL 1
@@ -691,7 +767,7 @@ Linux `traceroute` sends UDP to high ports by default. Windows `tracert` sends I
 ## Path MTU discovery
 A sender wants the largest packet that fits every link. It sets the "do not fragment" flag. If a router cannot forward the packet, it replies with ICMP type 3 code 4 and the size that fits. The sender then uses smaller packets.
 
-If a firewall blocks that message, the sender never learns. Small packets pass and big ones vanish. This is a **path MTU black hole**. Test it on Linux:
+If a firewall blocks that message, the sender never learns. Small packets pass and big ones vanish. This is a **path MTU black hole**:
 
 ```seq
 Server -> Tunnel router: 1500 bytes, do not fragment
@@ -700,6 +776,8 @@ note: The firewall drops the ICMP message
 Server -> Tunnel router: 1500 bytes again
 note: The download hangs. Small packets still pass.
 ```
+
+Test it on Linux. The option `-M do` forbids fragmentation, and `-s` sets the size:
 
 ```bash
 ping -M do -s 1472 203.0.113.10   # 1472 data + 8 ICMP + 20 IP = 1500
@@ -721,6 +799,8 @@ Story: Cloudflare described how ICMP "too big" messages could reach the wrong se
 
 @@lesson Inside a switch: MAC tables, VLANs, loops and topologies
 ## How a switch learns
+A switch joins the devices of one network. Each cable is plugged into a numbered **port**. When a frame arrives, the switch must decide which port it should leave through.
+
 A new switch knows nothing. It fills its **MAC address table** by reading the **source** address of every frame. Suppose PC A is on port 1 and PC B is on port 2:
 
 1. A sends a frame to B. The switch notes "A is on port 1".
@@ -787,16 +867,28 @@ Usually each VLAN has its own IP subnet. To go from VLAN 10 to VLAN 20, traffic 
 ## Why loops are dangerous
 Companies connect switches with spare links in case one fails. But an Ethernet frame has **no TTL**. In a loop, a broadcast is copied again and again until the network stops. This is a **broadcast storm**.
 
-The **Spanning Tree Protocol (STP)** prevents it. The switches elect a root bridge (the lowest bridge ID wins), keep the best path to it, and block the extra links. If a link fails, a blocked one opens. Classic STP can take 30 to 50 seconds to recover. Rapid STP normally takes a few seconds or less.
+The **Spanning Tree Protocol (STP)** prevents it. The switches elect a **root bridge**, one switch that is the centre (the lowest bridge ID wins). They keep the best path to it, and block the extra links. A blocked link carries no user frames.
+
+Here are three switches in a loop, first without STP and then with it:
 
 ```graph
-node Root switch 1 0
-node Switch B 0 1
-node Switch C 2 1
-Root switch -> Switch B: active
-Root switch -> Switch C: active
-Switch B --> Switch C: blocked, no user frames
+node Root switch 0.5 0 network
+node Switch B 0 1 network
+node Switch C 1 1 network
+Root switch -> Switch B
+Root switch -> Switch C
+Switch B -> Switch C
+step A PC at the root switch sends one broadcast. The switch sends a copy to each neighbour. | Root switch -> Switch B: copy 1 | Root switch -> Switch C: copy 2
+step B and C must flood it too, out of all other ports. So they send it to each other. | Switch B -> Switch C: copy 1 | Switch C -> Switch B: copy 2
+step Both send it on to the root switch. The copies are back where they started. | Switch C -> Root switch: copy 1 | Switch B -> Root switch: copy 2
+step The root switch floods them again. A frame has no TTL, so nothing ends this circle. | Root switch -> Switch B: copy 1 | Root switch -> Switch C: copy 2
+step Each new broadcast adds more copies that never stop. Soon the links are full, and useful frames are lost. | !Root switch | !Switch B | !Switch C
+step With STP, switch C blocks its port to B. The cable stays there as a reserve. | +Root switch | +Switch B | +Switch C | Switch C: *port to B blocked
+step The next broadcast reaches B and C directly from the root switch. | Root switch -> Switch B: copy 1 | Root switch -> Switch C: copy 2
+step Nothing passes the blocked port. So no copy can go round, and the broadcast ends here. | Switch B -x Switch C: copy 1
 ```
+
+If a link fails, a blocked one opens. Classic STP can take 30 to 50 seconds to recover. Rapid STP normally takes a few seconds or less.
 
 ## Topologies
 | Topology | Layout | Strength | Weakness |
@@ -836,7 +928,7 @@ An IP address finds the machine. A **port** (16 bits, 0 to 65535) finds the prog
 | 80 | HTTP | 6379 | Redis |
 | 123 | NTP | 27017 | MongoDB |
 
-Ports 0 to 1023 are **well known**. On Linux, a normal user cannot listen on them by default. The client side uses a temporary **ephemeral port**. IANA suggests 49152 to 65535, and Linux uses 32768 to 60999 by default.
+Ports 0 to 1023 are **well known**. On Linux, a normal user cannot listen on them by default. The client side uses an **ephemeral port**, a temporary number that the system picks for one connection. IANA suggests 49152 to 65535, and Linux uses 32768 to 60999 by default.
 
 Two groups in this table are often compared:
 
@@ -894,7 +986,7 @@ ss -s                                          # totals by state
 | Packet filter | IP, port, protocol | Allow TCP 443 from anywhere |
 | Stateful | The same, plus known connections (see "Connection tracking and NAT: the table that everything depends on") | Allow replies to our requests |
 | Next generation | Application and user | Block file sharing apps |
-| WAF | HTTP content | Block SQL injection patterns |
+| WAF (web application firewall) | HTTP content | Block SQL injection patterns |
 
 Three things to say in an interview:
 
@@ -971,6 +1063,10 @@ Total delay on one link is the sum of four parts:
 unit ms
 First bit: 0-10 travels
 Last bit: 0-1.2 wait; 1.2-11.2 travels
+step 0 The first bit leaves. The last one must wait until all bits before it are on the link.
+step 1.2 The last bit leaves now. This wait is the transmission delay, and only more bandwidth makes it shorter.
+step 10 The first bit arrives after 2,000 km. The packet is not complete yet.
+step 11.2 The last bit arrives, and the packet is complete. Most of the time was distance.
 ```
 
 The packet has arrived completely after 11.2 ms. A link that is 100 times faster cuts the 1.2 ms to 0.012 ms, but the 10 ms stay. This is why "buy more bandwidth" does not fix a long distance.
@@ -978,7 +1074,7 @@ The packet has arrived completely after 11.2 ms. A link that is 100 times faster
 ## Finding damaged data
 **Parity** adds one bit so that the number of ones is even. It finds one flipped bit but misses two.
 
-A **CRC** divides the bits by an agreed number, using XOR instead of subtraction, and sends the remainder. For data `1101` and generator `1011`, add three zeros and divide:
+A **CRC** divides the bits by an agreed number, using XOR instead of subtraction, and sends the remainder. XOR compares two bits and gives 1 if they are different. For data `1101` and generator `1011`, add three zeros. Then write `1011` under the first 1, calculate XOR, and repeat with the next 1 that is left:
 
 ```cells
 1101000: *1, *1, *0, *1, 0, 0, 0
@@ -1006,7 +1102,22 @@ Access point --> Laptop: ACK
 note: No ACK? Wait longer, then send again.
 ```
 
-**Hidden terminal**: two laptops both reach the access point but cannot hear each other, so both think that the channel is free. RTS and CTS messages can reserve the channel first.
+**Hidden terminal**: two laptops both reach the access point but cannot hear each other, so both think that the channel is free. Two short messages can reserve the channel first: **RTS** (request to send) and **CTS** (clear to send).
+
+```graph
+node Laptop A 0 0 laptop
+node Laptop B 1 0 laptop
+node Access point 0.5 1 wifi
+Laptop A -> Access point
+Laptop B -> Access point
+step Laptop A listens. The channel is quiet, so it begins to send a frame. | Laptop A -> Access point: frame A | Access point: frame A
+step Laptop B listens too. It is too far away to hear A, so it also begins to send. | Laptop B -> Access point: frame B | Access point: !frame A, !frame B
+step The two signals mix at the access point, and it can read neither. No ACK comes, so both must send again. | Access point: !not readable
+step Now with a reservation. A first asks with a short RTS message. | Access point: - | Laptop A -> Access point: RTS
+step The access point answers with CTS. B cannot hear A, but it can hear the access point. So it knows that it must wait. | Access point -> Laptop A: CTS | Access point -> Laptop B: CTS | Laptop B: *waits
+step A sends its frame while B is silent. The frame arrives without damage. | Laptop A -> Access point: frame A | Access point: frame A
+step The access point confirms the frame. Now the channel is free, and B may try. | Access point -> Laptop A: ACK | Access point: - | Laptop B: -
+```
 
 > Why a developer should care: Wi-Fi is shared, and it resends frames on the radio link. So a mobile user sees changing latency even when your server is perfect. Measure slow percentiles, not only the average.
 
@@ -1029,7 +1140,7 @@ Source address:32
 Destination address:32
 ```
 
-You do not need every bit. Be ready to explain these:
+IHL is the length of the header. DSCP and ECN carry a priority and a sign for congestion. You do not need every bit. Be ready to explain these:
 
 - **Total length** has 16 bits, so a packet can be at most 65,535 bytes.
 - **TTL** goes down by 1 at each router. The header changes, so the router must also update the **checksum**. IPv6 removed that checksum.
@@ -1085,7 +1196,29 @@ Router A -> Router C: cost 5
 2. B tells A: "I reach C with cost 2."
 3. A calculates 1 + 2 = 3. That is less than 5, so A now sends traffic for C through B.
 
-**Count to infinity**: suppose C disappears, and B then hears A's old message "I reach C with cost 3". B believes that A has another path. The two raise the cost step by step while packets circle between them. RIP limits the damage by treating 16 as unreachable. **Split horizon** helps too: do not advertise a route back to the neighbour you learned it from.
+**Count to infinity**: suppose C disappears, and B then hears A's old message "I reach C with cost 3". B believes that A has another path. The two raise the cost step by step while packets circle between them:
+
+```graph
+node Router A 0 0 router
+node Router B 1 0 router
+node Router C 0.5 1 router
+Router A -> Router B
+Router B -> Router C
+Router A -> Router C
+start Router A: to C: 3 via B
+start Router B: to C: 2 direct
+step Normal: A sends packets for C to B, because 1 + 2 is less than 5. | Router A -> Router B: packet for C
+step Router C breaks. B sees that its link is dead and removes the route. A's own link to C is dead too. | !Router C | Router B: !to C: no route
+step A has not heard this yet. It still tells B its old distance. | Router A -> Router B: C costs me 3
+step B calculates 1 + 3 = 4. It does not know that A's path goes through B itself. | Router B: !to C: 4 via A
+step B tells A its new cost. A goes through B, so it calculates 1 + 4 = 5. | Router B -> Router A: C costs me 4 | Router A: !to C: 5 via B
+step A tells B, and B goes to 6. Meanwhile, each packet for C travels back and forth between the two. | Router A -> Router B: C costs me 5 | Router B: !to C: 6 via A
+step So it continues, one by one, up to 16. RIP reads 16 as "unreachable", and only then the false route is gone. | Router A: to C: unreachable | Router B: to C: unreachable
+step Now with split horizon, at the moment after the failure. A learned the route from B, so it does not offer it to B. | Router A: to C: 3 via B | Router B: to C: no route
+step B hears no false offer. It tells A that C is gone, and both know the truth at once. | Router B -> Router A: C is gone | Router A: to C: unreachable
+```
+
+RIP limits the damage by treating 16 as unreachable. **Split horizon** helps too: do not advertise a route back to the neighbour you learned it from.
 
 Link state avoids this problem, because every router calculates paths from the same map.
 
@@ -1113,7 +1246,11 @@ ip route add 10.9.0.0/16 nexthop via 10.0.0.1 nexthop via 10.0.0.2
 sysctl net.ipv4.fib_multipath_hash_policy      # 0 = addresses only, 1 = also ports
 ```
 
-Three consequences follow. One big connection never gets more than one path. If one of four paths is broken but still announced, the symptom depends on the hash. With addresses only, about a quarter of the client and server **pairs** fail, and they fail every time. With ports in the hash, every new connection has a new source port, so each user sees about one of four connections fail at random. And when a path is added, many flows move to another one. A stateless router does not care, but a layer 4 balancer behind it must be able to handle connections that it has not seen before.
+Three consequences follow:
+
+1. One big connection never gets more than one path.
+2. If one of four paths is broken but still announced, the symptom depends on the hash. With addresses only, about a quarter of the client and server **pairs** fail, and they fail every time. With ports in the hash, every new connection has a new source port, so each user sees about one of four connections fail at random.
+3. When a path is added, many flows move to another one. A stateless router does not care, but a layer 4 balancer behind it must be able to handle connections that it has not seen before.
 
 ```bash
 ip route                      # the whole table on Linux
@@ -1229,7 +1366,7 @@ With a packet capture on our side during one attempt. If the same segment is sen
 *A weak answer* is "clear the cache and restart", with no plan to narrow the problem down.
 
 @@lesson Cloud networking hands-on: design a VPC for a three-tier app
-"Draw the network for a web application in the cloud" is a common practical question. The examples use AWS names, but Azure and Google Cloud have the same ideas. The task: a web shop with a load balancer, app servers and a PostgreSQL database, in two availability zones.
+"Draw the network for a web application in the cloud" is a common practical question. The examples use AWS names, but Azure and Google Cloud have the same ideas. The task: a web shop with three tiers (a load balancer, app servers and a PostgreSQL database), in two **availability zones**. A zone is one or more data centres with their own power, so a fault in one zone should not stop the other. The whole network is a **VPC**, your private network in the cloud.
 
 ## Step 1: the address plan
 Take a range that no other network of the company uses: `10.20.0.0/16`. Then give the biggest blocks to the tier that grows.
@@ -1322,7 +1459,7 @@ Shop and Reports are both peered with Shared, but they cannot reach each other t
 2. **Route**: is there a route in **both** directions? A peering needs a route on each side.
 3. **Security group**: does db-sg allow 5432 from app-sg?
 4. **Network ACL**: it has no memory of connections, so replies to ports 1024 to 65535 need a rule.
-5. **Flow logs**: `REJECT` means a security group or an ACL blocked it. No entry at all means that the packet never arrived.
+5. **Flow logs**, the cloud's list of accepted and refused connections: `REJECT` means a security group or an ACL blocked it. No entry at all means that the packet never arrived.
 
 > Follow-up: "Is a private subnet safe?" It blocks new connections from outside. It does not stop a hacked app server from sending data out through NAT. For that you need rules for outbound traffic and logs.
 
@@ -1337,7 +1474,7 @@ Story: On 4 January 2021, many people returned to Slack after the holidays. An A
 The internet is not one network. It is tens of thousands of networks that agree to carry each other's packets. Each one is an **autonomous system** (AS) with a number: an internet provider, a cloud company, a university. **BGP** is the protocol they use to tell each other which addresses they can reach.
 
 ## An announcement
-A router says: "I can reach this prefix, and this is the list of networks on the way." The list is the **AS path**. Each network adds its own number at the front.
+A **prefix** is a block of addresses, such as `203.0.113.0/24`. A router says: "I can reach this prefix, and this is the list of networks on the way." The list is the **AS path**. Each network adds its own number at the front.
 
 ```graph
 node Shop AS64500 0 0.5
@@ -1382,6 +1519,24 @@ BGP was built on trust. In the basic protocol, a router believes what its neighb
 
 Why is a hijack with a **more specific** prefix so strong? Suppose that you announce `198.18.0.0/22`, and someone else announces `198.18.1.0/24`:
 
+```graph
+node Provider 0.5 0 router
+node You 0 1 server
+node Network X 1 1 network
+You -> Provider
+Network X -> Provider
+step You announce your block. The provider notes: these addresses are at your network. | You -> Provider: 198.18.0.0/22 | Provider: 198.18.0.0/22: you
+step A customer of the provider opens your site at 198.18.1.10. The address is in your block, so the packet reaches you. | Provider -> You: to 198.18.1.10
+step Network X announces a smaller piece of your block, by mistake or on purpose. | Network X -> Provider: 198.18.1.0/24
+step The provider does not check it. Now it has two routes that fit 198.18.1.10. | Provider: 198.18.0.0/22: you, !198.18.1.0/24: X
+step The longer prefix wins. The next packet for your site goes to network X, and your healthy server sees nothing. | Provider -> Network X: to 198.18.1.10
+step Packets for 198.18.0.10 still reach you, because only the /22 fits. So a part of your addresses fails, not all. | Provider -> You: to 198.18.0.10
+step Now with RPKI: you have signed which network may announce your block. The provider checks this and refuses the route of X. | Network X -x Provider: 198.18.1.0/24 | Provider: 198.18.0.0/22: you
+step Only your route is left, and the packets reach you again. | Provider -> You: to 198.18.1.10
+```
+
+The two cases side by side:
+
 | Destination | Matches | Who receives it? |
 |---|---|---|
 | 198.18.0.10 | /22 only | You |
@@ -1396,7 +1551,12 @@ The length of the path does not matter here. The `/24` wins everywhere it is acc
 - **Maximum prefix limit**: if a small neighbour suddenly sends thousands of routes, close the session.
 
 ## Where a developer meets BGP
-- **Anycast**: many places announce the same address, and routing chooses one. No packet says "anycast". Every router just forwards to its own best path, so users of different networks reach different places. If a place withdraws its announcement, traffic moves to the next one without any DNS change. The risk is a long TCP connection: when routes change, the next packet arrives at another place, which does not know the connection and answers with RST. For one DNS query over UDP this does not matter. For TCP it works well in practice, because most connections are much shorter than the time between two route changes, but large providers add a layer inside each place that finds the right server again. "Nearest" also means nearest in BGP terms, not in milliseconds.
+**Anycast**: many places announce the same address, and routing chooses one. No packet says "anycast". Every router forwards to its own best path, so users of different networks reach different places. If a place withdraws its announcement, traffic moves to the next one without any DNS change. "Nearest" means nearest in BGP terms, not in milliseconds.
+
+The risk of anycast is a long TCP connection. When routes change, the next packet arrives at another place, which does not know the connection and answers with RST. For one DNS query over UDP this does not matter. For TCP it works well in practice, because most connections are much shorter than the time between two route changes. Large providers also add a layer inside each place that finds the right server again.
+
+Two more places:
+
 - **Cloud**: a dedicated line or a VPN between an office and a VPC usually exchanges routes with BGP.
 - **Incidents**: the site works from one provider and not from another. Tools such as RIPEstat or a public "looking glass" show how other networks see your prefix.
 
@@ -1452,7 +1612,25 @@ Quiet line: 30 ms
 During the upload: 830 ms
 ```
 
-This is **bufferbloat**. The speed test still shows 10 Mbit/s, but a video call is not usable. The fix is a router with smart queue management (names such as SQM, FQ-CoDel or CAKE), or a limit for the upload.
+Why does a small voice packet suffer from a photo upload?
+
+```graph
+node Phone 0 0 smartphone
+node Laptop 1 0 laptop
+node Router queue 0.5 1 queue
+node Internet 0.5 2 globe
+Phone -> Router queue
+Laptop -> Router queue
+Router queue -> Internet
+step The line is quiet. A voice packet from the laptop finds an empty queue and leaves at once. | Laptop -> Router queue: voice 1
+step The phone starts its upload. Wi-Fi brings the photos faster than the upload line can take them away. | Phone -> Router queue: photos | Router queue: photo 1, photo 2, photo 3, photo 4
+step The next voice packet must go to the end of the queue. | Laptop -> Router queue: voice 2 | Router queue: photo 1, photo 2, photo 3, photo 4, *voice 2
+step The line sends one packet after the other. With 1 MB in front of it, the voice packet waits 0.8 seconds. | Router queue -> Internet: photo 1 | Router queue: photo 2, photo 3, photo 4, !voice 2
+step Now with smart queue management: the router keeps a separate line for each connection, and they take turns. | Router queue: *voice 2, photo 2, photo 3, photo 4
+step The voice packet leaves almost at once. The photos need a little longer, and nobody notices. | Router queue -> Internet: voice 2 | Router queue: photo 2, photo 3, photo 4
+```
+
+A long wait in a queue that is too large is called **bufferbloat**. The speed test still shows 10 Mbit/s, but a video call is not usable. The fix is a router with smart queue management (names such as SQM, FQ-CoDel or CAKE), or a limit for the upload.
 
 ## Part 3: the provider
 The access line can be fibre, cable, a phone line or mobile. Its own delay is often a few milliseconds on fibre, and tens of milliseconds on mobile.
@@ -1472,7 +1650,7 @@ Provider NAT -> Server: 203.0.113.50
 The labels show the source address on each link. How do you notice it? The router's internet address is between `100.64.0.0` and `100.127.255.255`, or it differs from what a "what is my IP" page shows. The results: port forwarding at home does not work, and hundreds of families can share one public address.
 
 ## Part 4: to the server
-The provider hands the traffic to a CDN or cloud network, often at an exchange in the next big city. Large sites answer from there. Your own server may be on another continent, and then distance decides.
+The provider hands the traffic to a CDN or cloud network, often at an **exchange**, a place where many networks meet, in the next big city. Large sites answer from there. Your own server may be on another continent, and then distance decides.
 
 ## Find the slow part
 Compare two pings at the same moment, and repeat them with a cable:
@@ -1513,6 +1691,8 @@ Interviewers sometimes show a few lines of `tcpdump` and ask, "What do you see?"
 | `[R]` or `[R.]` | Reset: go away |
 
 The dot always means ACK. All captures below are shortened examples. The client is `10.0.1.5`, the server is `10.0.2.9`.
+
+One line has these parts, from left to right: the time, the sender (address and port), `>`, the receiver, the flags, and then the numbers. `seq` counts the bytes that are sent, `ack` is the next byte that is expected, and `length` is the amount of data.
 
 ## Capture 1
 ```
@@ -1621,6 +1801,8 @@ Fix: Agree on a time and capture on both sides during one attempt, with a filter
 The network rarely says "I lost your packet". Somewhere a queue was full, and a counter went up by one. If you know the queues in their order, you can find the guilty one in a few minutes. How the last step wakes your thread is in the concurrency topic, "I/O models: from the network card to your code, and epoll inside". Here we look at what can be lost, and at the tricks of the network card.
 
 ## All stations of an incoming packet
+Some names in this list are new. A **softirq** is kernel work that is done soon after an interrupt, the signal of the card. **NAPI** is the method of taking many packets for one interrupt, and **GRO** joins packets of the same connection. **Netfilter** is the part of the kernel that runs the firewall rules and NAT. Its memory of connections is **conntrack**.
+
 ```layers
 1. Network card (NIC) | checks the frame, chooses one of its receive queues
 2. Ring buffer | list of free memory slots, often 256 to 4,096 for each queue
@@ -1667,13 +1849,18 @@ Only 238 stayed. The buffer has 212,992 bytes, so 2,129 datagrams of 100 bytes s
 A single core handles a limited number of packets per second. A modern card therefore has several queues, and each one interrupts another core. **RSS** (receive side scaling) calculates a hash from addresses and ports and uses it to choose the queue.
 
 ```graph
-node Card 0 1
-node Queue 0, core 0 1 0 queue
-node Queue 1, core 1 1 1 queue
-node Queue 2, core 2 1 2 queue
-Card -> Queue 0, core 0: flows A, D
-Card -> Queue 1, core 1: flow B
-Card -> Queue 2, core 2: flow C
+node Network card 1 0 ethernet-port
+node Queue 0 core 0 0 1 cpu
+node Queue 1 core 1 1 1 cpu
+node Queue 2 core 2 2 1 cpu
+Network card -> Queue 0 core 0
+Network card -> Queue 1 core 1
+Network card -> Queue 2 core 2
+step Four connections arrive. The hash of addresses and ports gives each one a queue, so three cores share the work. | Network card -> Queue 0 core 0: A, D | Network card -> Queue 1 core 1: B | Network card -> Queue 2 core 2: C | Queue 0 core 0: flow A, flow D | Queue 1 core 1: flow B | Queue 2 core 2: flow C
+step The next packet of B has the same addresses and ports, so the same hash. It goes to the same core and stays in order. | Network card -> Queue 1 core 1: B
+step Now the four flows come through one VPN tunnel. The card sees only the outer addresses, and they are all the same. | Network card: !one tunnel | Queue 0 core 0: - | Queue 1 core 1: - | Queue 2 core 2: -
+step One hash means one queue. All packets go to core 0, and the other cores have nothing to do. | Network card -> Queue 0 core 0: A, B, C, D | Queue 0 core 0: !flow A, !flow B, !flow C, !flow D
+step More packets come than core 0 can take. Its queue overflows and packets are lost, although the average CPU load is low. | !Queue 0 core 0 | Network card -x Queue 0 core 0: extra packets | Queue 1 core 1: ~idle | Queue 2 core 2: ~idle
 ```
 
 The hash keeps all packets of **one connection** in one queue, so their order is not mixed. This has a price: one very big flow uses one core only. A tunnel (VPN, VXLAN without port variation) can look like one single flow to the card. Then core 0 is at 100% in `%soft` of `mpstat -P ALL 1`, the others are idle, and packets are lost although "the CPU is at 12%".
@@ -1804,6 +1991,27 @@ An idle TCP connection stays for **5 days** in Linux. Other devices are much les
 
 The shortest one on the path decides. Neither end is told when a row disappears. The next packet meets a miss, and the connection hangs or is reset. TCP keepalive after less than 350 seconds keeps the row alive. The kernel default of 2 hours is far too late.
 
+A program behind an AWS NAT gateway reads some data, calculates for 10 minutes, and then wants to write:
+
+```graph
+node Program 0 0 server
+node Database 1 0 store
+node NAT gateway 0.5 1 router
+Program -> NAT gateway
+NAT gateway -> Database
+start Program: connected
+start Database: connected
+start NAT gateway: row: 350 s left
+step The program sends a query. Each packet that passes sets the timer of the row back to 350 seconds. | Program -> NAT gateway: query 1
+step The gateway finds the row and passes the query on. | NAT gateway -> Database: query 1
+step Now the program calculates for 10 minutes. No packet passes, so the timer runs down. | NAT gateway: !row: 0 s left
+step The gateway deletes the row and tells nobody. Both ends still believe that they are connected. | NAT gateway: -
+step The program sends its next query, but the gateway has no row for it. | Program -> NAT gateway: query 2 | NAT gateway: !no row
+step The gateway answers with a RST. The program reports "connection reset", although the database is healthy. | NAT gateway -> Program: RST | Program: !connection reset
+step The fix: a new connection with keepalive. A small probe passes every 60 seconds and sets the timer back each time. | Program: connected | NAT gateway: *row: 350 s left | Program -> NAT gateway: keepalive
+step After 10 minutes the row is still there, so the query reaches the database. | NAT gateway -> Database: query 2
+```
+
 ## When the table is full
 The maximum is `nf_conntrack_max`. By default Linux makes it as large as the number of hash buckets, at most 262,144 on a big machine. Then:
 
@@ -1866,7 +2074,7 @@ Story: Cloudflare showed the effect in a small test in 2020. With a table that w
 @@lesson VXLAN and overlay networks: a frame inside a packet
 A cloud gives every customer a private network, and two customers may both use `10.0.0.5`. The machines are connected by one shared physical network that knows nothing about these addresses. The solution is an **overlay**: the customer's frame travels as **data** inside a packet between two hosts. VXLAN is the best-known format. Kubernetes networks such as Flannel and Calico can use it too. How containers connect to the host before that step is in "Container networking: veth, bridge, NAT and overlay, built by hand".
 
-I built the example below on Linux 6.6 with two network namespaces as hosts and recorded the real packets.
+I built the example below on Linux 6.6 and recorded the real packets. Two network namespaces played the hosts. A namespace is a separate network inside one kernel, with its own addresses and routes.
 
 | Word | Meaning |
 |---|---|

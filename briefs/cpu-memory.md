@@ -143,7 +143,7 @@ Remember:
 - Redis, a database in memory, needs free memory to save a snapshot: every page that changes meanwhile is copied.
 Quiz: 22, 23, 24
 @@ 12 | Cores, hyper-threads, NUMA and containers
-Simple: A container is a program with its own limits on a shared server. Its CPU limit does not reserve a part of the processor. It is an amount of time in each short period. When the time is used up, the program must stop and wait. Caches and memory are still shared with the neighbours.
+Simple: A container is a program with limits on a shared server. Its CPU limit is an amount of time in each short period. When it is used up, the program must wait. Caches and memory are shared with the neighbours. In large servers, some memory is far from your core and slower. This is called NUMA.
 Like: The laundry room of an apartment house
 - house > clock*=1_hour | Each flat may use one hour of machine time per day. | CPU limit: a budget of time per 100 ms
 - refresh-cw refresh-cw refresh-cw | One family starts three machines at once. The hour is gone after 20 minutes. | Several threads use up the budget together

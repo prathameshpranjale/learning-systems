@@ -10,6 +10,8 @@
 | 25 to 40 | Deep dive | The hardest one or two parts |
 | 40 to 45 | Wrap up | Bottlenecks, failures, monitoring, next steps |
 
+Three words in this table come back all the time. **Scale** is how many users and how much data. **Latency** is how long one answer takes. **Consistency** is the question whether everybody sees the newest data.
+
 ## Questions to ask first
 - Who uses it, and what are the top three features?
 - How many daily users? Read-heavy or write-heavy?
@@ -127,9 +129,13 @@ Fix: Write each kind of data on its own line, with size, number, copies and how 
 Browser > CDN > App memory > Redis > Database buffer cache
 ```
 
+A **cache** is a small, fast store with copies of data. If the copy is there, this is a **hit**. If not, it is a **miss**, and the slower original must be asked. Five places can hold a copy, and the nearer to the user it is, the more work a hit saves. (A **CDN** is a set of servers in many cities, near the users.)
+
 This lesson is the overview. The topic Caching in Systems opens every part of it. Start there with "One request through every cache layer" and "Races between cache and database".
 
 ## Strategies
+A strategy says who fills the cache, and what happens to it when the data changes.
+
 | Strategy | How | Trade-off |
 |---|---|---|
 | **Cache-aside** | App reads cache; on a miss reads the DB and fills it | Most common. First read is slow. |
@@ -162,12 +168,16 @@ note: Wrong until the TTL ends
 ```
 
 ## Failure modes
+Four ways in which a cache stops protecting the database, or is overloaded itself:
+
 | Problem | What happens | Fix |
 |---|---|---|
 | **Stampede** | A hot key expires and thousands of requests hit the DB | Lock so one request rebuilds; refresh early; serve stale |
 | **Penetration** | Requests for keys that do not exist skip the cache | Cache the "not found" briefly; Bloom filter |
 | **Avalanche** | Many keys expire together, or the cache dies | Random TTLs, replicas, limit DB traffic |
 | **Hot key** | One key overloads one node | Local cache, copies of the key |
+
+A **Bloom filter** is a compact structure that remembers which keys exist. It answers "definitely not present" or "maybe present". It has false positives but no false negatives, so a "no" can be trusted, and the request ends there without a query.
 
 A stampede on a key whose rebuild takes 300 ms, first without and then with a lock:
 
@@ -186,8 +196,6 @@ To serve the old value, it must still exist. So store a "fresh until" time insid
 ## When not to cache
 Data that changes as often as it is read, data that must be exact (check the balance in the database when paying), and results that are already fast. A cache adds a consistency problem, so it must earn its place.
 
-A **Bloom filter** answers "definitely not present" or "maybe present". It has false positives but no false negatives.
-
 ```real
 Where: The home page of a news site on election night. One article gets most of the traffic. A cache in front of the database means that thousands of readers per second cause only a handful of queries.
 Problem: The key of the top article expired every 60 seconds. At that moment, hundreds of requests missed together and all ran the same heavy query. The graph showed a sharp database peak once a minute, like a heartbeat.
@@ -199,24 +207,35 @@ Story: On 23 September 2010 Facebook was down for about 2.5 hours. A bad configu
 
 @@lesson Consistency, replication and sharding
 ## CAP
-When the network splits, a distributed store must choose for affected requests:
+The three letters stand for **c**onsistency (every read sees the newest write), **a**vailability (every request gets an answer) and **p**artition (the network between the copies is cut). When the network splits, a distributed store must choose for the affected requests:
 
 - **CP**: refuse some requests to stay correct. Bank balances, inventory, locks.
 - **AP**: keep answering, possibly with old data. Likes, feeds, carts.
 
+Two nodes hold a copy of `x`, and the link between them breaks:
+
 ```graph
 node Asha 0 0 user
-node Node A 1 0 store
-node Node B 2 0 store
-node Ben 3 0 user
-Asha -> Node A: write x = 2
-Node A --> Node B: link is cut
-Ben -> Node B: read x
+node Node A 0 1 store
+node Ben 1 0 user
+node Node B 1 1 store
+Asha -> Node A
+Ben -> Node B
+Node A -> Node B
+start Node A: x = 1
+start Node B: x = 1
+step Normal start. Both copies are equal, so Ben gets the right answer from Node B. | Node B -> Ben: 1 | Ben: x = 1
+step Now the link between the nodes is cut. Asha writes x = 2 on Node A. | Asha -> Node A: x = 2 | Node A: *x = 2 | Ben: -
+step Node A tries to copy the change, but it gets lost. Node B does not know that it is behind. | Node A -x Node B: x = 2
+step Ben asks Node B. It cannot reach Node A, so it cannot find out if its 1 is still right. | Ben -> Node B: read x
+step The choice CP: Node B refuses. Ben gets an error, but never a wrong value. | Node B -> Ben: error | Ben: !error
+step The other choice, AP: Node B sends what it has. Ben gets an answer, but it is old. | Node B -> Ben: 1 | Ben: !x = 1 (old)
+step The link works again. Node B receives the missing change, and both copies agree. | Node A -> Node B: x = 2 | Node B: *x = 2 | Ben: -
 ```
 
-Node B has `x = 1` and cannot ask Node A. It has only two choices: return an error (CP), or return 1, which may be old (AP). There is no third answer.
+While the link is cut, there is no third choice.
 
-Partitions are not optional, so "CA" is not a real choice for a distributed system. **PACELC** adds: else, when there is no partition, you still trade **latency** against consistency.
+Partitions are not optional, because every network fails at some time. So "CA" is not a real choice for a distributed system. **PACELC** adds: else, when there is no partition, you still trade **latency** against consistency.
 
 ## Consistency levels
 - **Strong (linearizable)**: every read sees the latest write.
@@ -224,6 +243,8 @@ Partitions are not optional, so "CA" is not a real choice for a distributed syst
 - **Eventual**: copies agree at some point if writes stop.
 
 ## Replication
+**Replication** keeps the same data on several nodes, so that one can fail and more can answer reads. A **leader** (or primary) accepts writes, and the **followers** (or replicas) copy them.
+
 | | Single leader | Multi-leader | Leaderless |
 |---|---|---|---|
 | Writes | One node | Several nodes | Any replica |
@@ -246,7 +267,7 @@ Primary -> Replica: change, a moment later
 
 In the second case, a crash between the last two arrows loses a write that the client believes is safe.
 
-**Quorum**: with N copies, W write acks and R read replies, `W + R > N` means reads and writes overlap. Common choice: N=3, W=2, R=2, which survives one node down.
+A leaderless store asks several nodes, and the **quorum** says how many. Of N copies, W must confirm a write, and a read asks R. If `W + R > N`, each read meets at least one copy with the newest confirmed write. Common choice: N=3, W=2, R=2, which survives one node down.
 
 ```cells
 Write reaches 2 of 3: *R1 = v2, *R2 = v2, R3 = v1
@@ -256,6 +277,8 @@ Read asks 2 of 3: R1 = v2, *R2 = v2, *R3 = v1
 The read sees v1 and v2 and returns the newer one. Overlap is not a full guarantee of strong consistency. A failed write may have reached one copy, two writes can happen at the same time, and "newer" depends on how versions are compared. "Consistency models, CAP and PACELC" in the topic Distributed Systems shows such a wrong read step by step.
 
 ## Sharding
+**Sharding** cuts the data into parts, one for each server (a **shard**), when one server cannot hold all data or take all writes. A rule decides which row goes where:
+
 - **Range**: good for range queries, risk of hot spots.
 - **Hash**: even spread, range queries touch all shards.
 - **Consistent hashing**: nodes sit on a ring. Adding one moves only about 1/N of the keys, whereas `hash % N` moves nearly all. Virtual nodes even out the load.
@@ -272,6 +295,8 @@ All new dates belong to the last range, so two of three servers are idle.
 **A hot shard** (a celebrity user): split that key further, cache it, or treat it separately.
 
 ## Unique IDs across servers
+Two servers must never give the same ID to different rows. And an index is fastest when new IDs are added at its end, not at random places.
+
 | Method | Notes |
 |---|---|
 | Auto increment | One database, reveals counts |
@@ -317,40 +342,50 @@ Story: In October 2018 a 43 second network break made GitHub promote databases o
 | Scheduled jobs | Scheduler + lock | Running twice, or never |
 
 ## Stateless services
-Keep sessions and files out of the app server. Then any instance can serve any request, and you can add, remove or replace instances freely.
+A **stateless** service remembers nothing between two requests. Keep sessions and files out of the app server. Then any instance can serve any request, and you can add, remove or replace instances freely.
 
 ## Remove single points of failure
 Go through your diagram and ask "what if this box dies?" for each.
 
 - At least two instances in different zones, behind a balancer.
 - Database standby with automatic failover, and **tested** backups.
-- **RPO**: how much data you may lose. **RTO**: how long recovery may take.
+- **RPO** (recovery point objective): how much data you may lose. **RTO** (recovery time objective): how long recovery may take.
 
 A copy is made every 30 minutes, and the database dies at minute 50:
 
 ```timeline
 unit min
 Service: 0-50 running; 50-80! down, RTO 30 min; 80-100 running again
-Data: 0-30 in the last copy; 30-50! lost; 80-100 safe
+Data: 0-30 in the last copy; 30-50! lost; 80-100 new data
 ```
 
 Here 20 minutes of data are lost. In the worst case it would be 30, so this plan meets an RPO of 30 minutes, not 15.
 
-A drawing with no single box that can stop the service:
+In this design, no single box can stop the service for long. Watch what happens when a whole zone (one or more data centres with their own power) fails:
 
 ```graph
-node Users 0 0.5 user
-node Balancer pair 1 0.5
-node App, zone 1 2 0
-node App, zone 2 2 1
-node Primary DB 3 0 store
-node Standby DB 3 1 store
+node Users 0.5 0 user
+node Balancer pair 0.5 1 split
+node App zone 1 0 2 server
+node App zone 2 1 2 server
+node DB zone 1 0 3 store
+node DB zone 2 1 3 store
 Users -> Balancer pair
-Balancer pair -> App, zone 1
-Balancer pair -> App, zone 2
-App, zone 1 -> Primary DB
-App, zone 2 -> Primary DB
-Primary DB --> Standby DB: copies
+Balancer pair -> App zone 1
+Balancer pair -> App zone 2
+App zone 1 -> DB zone 1
+App zone 2 -> DB zone 1
+App zone 2 -> DB zone 2
+DB zone 1 -> DB zone 2
+start DB zone 1: primary
+start DB zone 2: standby
+step Normal. The balancer spreads the requests over both zones. | Balancer pair -> App zone 1: requests | Balancer pair -> App zone 2: requests
+step All writes go to the primary in zone 1. It copies each change to the standby in zone 2. | App zone 1 -> DB zone 1: write | App zone 2 -> DB zone 1: write | DB zone 1 -> DB zone 2: changes
+step Zone 1 loses its power. One app server and the primary are gone at the same moment. | !App zone 1 | !DB zone 1
+step The health check notices that the app in zone 1 is silent. Now all requests go to zone 2. | Balancer pair -> App zone 2: all requests | App zone 2: *all traffic
+step Writes fail until the standby is promoted. Then it is the new primary. | DB zone 2: *primary
+step The service goes on, but without a spare. A second failure now would stop it. | App zone 2 -> DB zone 2: write
+step Zone 1 comes back. Its database must not act as primary again. It becomes the standby. | +App zone 1 | +DB zone 1 | DB zone 2 -> DB zone 1: changes | DB zone 1: *standby | App zone 2: -
 ```
 
 ## Availability
@@ -360,7 +395,7 @@ Primary DB --> Standby DB: copies
 | 99.9% | 8.8 hours |
 | 99.99% | 53 minutes |
 
-In series, availability multiplies and gets worse. With independent redundancy it improves: two 99% nodes give 99.99% in theory. Shared causes such as a bad deploy lower that.
+If a request needs several services one after the other (in series), all of them must work. So the availabilities multiply, and the result gets worse. With independent copies it improves, because one working copy is enough: two 99% nodes give 99.99% in theory. Shared causes such as a bad deploy lower that.
 
 ```bars
 1 service at 99.9%: 8.8 hours down per year
@@ -371,13 +406,18 @@ In series, availability multiplies and gets worse. With independent redundancy i
 The last line assumes that the two copies fail independently and that the switch is instant. Real systems do not reach it, but the direction is right: chains hurt, copies help.
 
 ## Distributed locks
-A Redis lock with an expiry can fail: the holder pauses, the lock expires, and someone else takes it. For correctness use a **fencing token**, a rising number the storage checks. Often a unique constraint in the database is simpler and safer.
+A **distributed lock** lets only one of many servers do a job. It needs an expiry, or a server that crashes would block the job for ever. But with the expiry, a Redis lock can fail in another way: the holder pauses, the lock expires, and someone else takes it. For correctness use a **fencing token**, a rising number the storage checks. Often a unique constraint in the database is simpler and safer.
 
 ```timeline
 unit s
 Worker A: 0-10 works, token 33; 10-45! long pause; 45-55! rejected
 Lock: 0-30 held by A; 30-60 held by B, token 34
 Worker B: 30-45 writes, token 34
+step 5 Worker A holds the lock and has token 33. Nobody else may work.
+step 20 Worker A stands still, for example because its virtual machine is moved. It does not notice this.
+step 30 The lock expires after 30 s. Worker B gets it, with the higher token 34, and writes.
+step 45 Worker A wakes up. It believes that it still holds the lock, and sends its write with token 33.
+step 50 The storage has already seen 34, so it refuses 33. The work of worker B is not overwritten.
 ```
 
 Worker A does not know that it was paused. Only the storage can notice, because it has already seen token 34. "Locks, leases and coordination services" in the topic Distributed Systems shows how to build and check such tokens.
@@ -416,6 +456,28 @@ Vertical is not a wrong answer. For a small product it is often the cheapest fix
 6. **Add a CDN** for images, scripts and video.
 7. **Move slow work to a queue**, such as emails and reports.
 8. **Partition or shard** when one primary cannot hold the data or the writes.
+
+Step 3 also says "move sessions". A **session** is what the server remembers about a logged-in user. This is what goes wrong with two servers if each keeps its own sessions:
+
+```graph
+node Balancer 0.5 0 split
+node App 1 0 1 server
+node App 2 1 1 server
+node Session store 0.5 2 store
+Balancer -> App 1
+Balancer -> App 2
+App 1 -> Session store
+App 2 -> Session store
+step Asha logs in. The balancer picks App 1, which keeps her session in its own memory. | Balancer -> App 1: login | App 1: *session Asha
+step Her next request goes to App 2. It has never heard of her, so she must log in again. | Balancer -> App 2: my orders | App 2: !unknown user
+step Now the fix. App 1 saves the session in a store that all servers share. | App 1 -> Session store: session Asha | App 1: - | App 2: - | Session store: *session Asha
+step The next request goes to App 2 again. It finds the session in the store and can answer. | Session store -> App 2: session Asha | App 2: Asha is known
+step App 1 crashes. Asha notices nothing, because App 1 held nothing that others need. | !App 1 | Balancer -> App 2: my orders
+```
+
+A **signed token** is the other way: the client itself carries the proof of its login, and every server can check the signature without a store.
+
+The whole system after all eight steps:
 
 ```graph
 node Client 0 0 user
@@ -485,7 +547,7 @@ Fix: Let each run insert a row with the job name and date under a unique constra
 
 @@lesson Choosing and growing the database
 ## Start from the access pattern
-Write down the three most common queries before naming a product.
+An **access pattern** is a way in which your app asks for data, for example "the last 20 orders of one customer". Write down the three most common queries before naming a product.
 
 | Type | Good at | Weak at |
 |---|---|---|
@@ -584,7 +646,7 @@ Router --> Shard 3
 What becomes harder:
 
 - "All orders for seller 9" must ask every shard. A common fix is a second copy of the data, arranged by seller and filled from events.
-- A transaction across two shards needs a saga or two-phase commit.
+- A transaction across two shards needs a **saga** (one local step after the other, and a step that undoes the work if a later one fails) or **two-phase commit** (all shards first promise that they can commit, then all commit).
 - A unique rule on email cannot be checked by one shard, unless email is the shard key.
 
 > Good shard key: many different values, even traffic, and present in the most common query. `country` fails the first two. `created_at` by range sends all new writes to one shard.
@@ -609,7 +671,7 @@ A queue lets one part of the system hand over work without waiting. The user get
 | Read again later | Usually no | Usually no | Yes, move the offset back |
 | Example | RabbitMQ queue, SQS | SNS, Redis Pub/Sub | Kafka |
 
-Products overlap, and RabbitMQ can do pub/sub too. Redis Pub/Sub stores nothing: a subscriber that is offline misses the message. How a broker stores a message, and when it can still lose one, is in "Logs and queues inside: Kafka, RabbitMQ, SQS" in the topic Distributed Systems.
+The **offset** is the position up to which a reader has read. A **consumer group** is a team of workers that share the work, so each message goes to one of them. Products overlap, and RabbitMQ can do pub/sub too. Redis Pub/Sub stores nothing: a subscriber that is offline misses the message. How a broker stores a message, and when it can still lose one, is in "Logs and queues inside: Kafka, RabbitMQ, SQS" in the topic Distributed Systems.
 
 ## One order, three reactions
 ```graph
@@ -637,9 +699,9 @@ Broker -> Worker: deliver order 881 again
 Worker --> Broker: ack
 ```
 
-The email was sent twice. This is **at-least-once** delivery. If the worker acknowledges *before* the work, a crash loses the message instead: **at-most-once**.
+An **ack** (acknowledgement) tells the broker that the work is done. Here it was missing, so the email was sent twice. This is **at-least-once** delivery. If the worker acknowledges *before* the work, a crash loses the message instead: **at-most-once**.
 
-You cannot remove this choice with configuration alone when the work touches an outside system. So use at-least-once and make the consumer **idempotent**:
+You cannot remove this choice with configuration alone when the work touches an outside system. So use at-least-once and make the consumer **idempotent**: handling the same message twice has the same result as handling it once. For this, it remembers the IDs of the messages it has done:
 
 ```sql
 BEGIN;
@@ -692,16 +754,22 @@ A message with bad data fails again and again. Retry a few times with growing de
 
 ```graph
 node Queue 0 0 queue
-node Worker 1 0
-node Done 2 0
-node Dead letters 1 1 bad
+node Worker 1 0 server
+node Dead letters 1 1 archive
 node Engineer 0 1 user
-Queue -> Worker: deliver
-Worker -> Queue: fail, retry later
-Worker -> Done: ack
-Worker -> Dead letters: 5th failure
-Dead letters --> Engineer: alert
-Engineer --> Queue: replay after the fix
+Queue -> Worker
+Worker -> Dead letters
+Dead letters -> Engineer
+Engineer -> Queue
+start Queue: m1, m2, m3
+step The worker takes m1. Until the ack arrives, the queue keeps m1 but shows it to nobody else. | Queue -> Worker: m1 | Queue: ~m1, m2, m3 | Worker: m1
+step The work is done. The worker sends the ack, and the queue deletes m1. | Worker -> Queue: ack m1 | Queue: m2, m3 | Worker: -
+step Message m2 contains bad data. The worker cannot handle it. | Queue -> Worker: m2 | Queue: ~m2, m3 | Worker: !m2
+step m2 must wait before its next try. So m3 can go first, and one bad message does not stop the others. | Worker -> Queue: m2 failed | Queue: m3, !m2 later | Worker: -
+step m3 is done. Tries 2 to 5 of m2 fail too. Waiting does not repair bad data. | Queue -> Worker: m2 for try 5 | Queue: ~m2 | Worker: !m2
+step After the fifth failure, m2 is moved to the dead letters. The queue is free for good messages. | Worker -> Dead letters: m2 | Queue: - | Worker: - | Dead letters: *m2
+step An alert goes to an engineer, who finds the cause and fixes it. | Dead letters -> Engineer: alert | Engineer: *fixes the cause
+step Then m2 is sent back to the queue. The next try can succeed. | Engineer -> Queue: replay m2 | Dead letters: - | Queue: *m2 | Engineer: -
 ```
 
 ## Common mistakes
@@ -710,19 +778,26 @@ Engineer --> Queue: replay after the fix
 - Putting a 20 MB file in a message. Store the file and send its ID.
 - Watching only queue length. Also watch the age of the oldest message.
 
-The outbox pattern in one picture:
+The outbox pattern, with a crash at the two worst moments:
 
 ```graph
-node Order service 0 0
+node Order service 0 0 server
 node Database 1 0 store
-node Relay job 1 1
+node Relay job 1 1 repeat
 node Broker 0 1 queue
-Order service -> Database: order + event row
-Relay job -> Database: read new events
-Relay job -> Broker: publish
+Order service -> Database
+Relay job -> Database
+Relay job -> Broker
+step One transaction saves the order and an event row. Either both exist or neither. | Order service -> Database: order + event | Database: *order 881, *event 881
+step The order service crashes now. The event is not lost, because it is already in the database. | !Order service | Database: order 881, event 881
+step The relay job looks for new events and finds this one. | Database -> Relay job: event 881 | Relay job: event 881
+step It publishes the event, but crashes before it can mark the event as sent. | Relay job -> Broker: event 881 | Broker: *event 881 | !Relay job | Relay job: -
+step After the restart, the event still looks new, so the relay reads it again. | +Relay job | Database -> Relay job: event 881 | Relay job: event 881
+step It publishes the event a second time. A duplicate is the price for never losing an event. | Relay job -> Broker: event 881 | Broker: event 881, !event 881 again | Relay job: -
+step This time the relay marks the event as sent, and it stays quiet from now on. | Relay job -> Database: mark as sent | Database: order 881, ~event 881 sent
 ```
 
-The order and the event are saved together or not at all. The relay may publish an event twice after a crash, so consumers must still be idempotent.
+Because of such duplicates, consumers must still be idempotent.
 
 > Likely next question: "What if the queue fills up?" Slow the producers down, reject low-value work, or add consumers. Accepting everything only moves the crash to a later time.
 
@@ -845,7 +920,7 @@ Some work must be done by one node at a time: accepting writes, or running a sch
 ## How Raft elects, in outline
 1. The leader sends regular **heartbeats**.
 2. A follower that hears nothing for a random timeout becomes a **candidate**. It raises the **term** number and asks for votes.
-3. Each node gives one vote per term, and only to a candidate whose log is at least as up to date as its own.
+3. Each node keeps a **log**, the ordered list of all writes. It gives one vote per term, and only to a candidate whose log is at least as up to date as its own. So a node that misses confirmed writes cannot win.
 4. A **majority** of votes makes it leader. The random timeouts make a tied vote unlikely.
 5. An old leader that comes back sees a higher term and steps down.
 
@@ -882,16 +957,38 @@ Four nodes survive no more failures than three. That is why clusters usually hav
 
 **Consensus** means the nodes agree on one value, or one ordered log, even when some fail. A write is committed when a majority has stored it. (Raft adds one condition: a leader counts copies only for entries of its **own** term. Older entries are committed together with the first new one. "Consensus: Raft from election to snapshot" in the topic Distributed Systems shows the case that needs this rule.) You rarely write this yourself. Use etcd, ZooKeeper or Consul, or a database that has it built in.
 
-A network cut through five nodes:
+A network cut through five nodes. A and B are on the smaller side:
 
-```cells
-Smaller side: A old leader, B
-Larger side: *C new leader, *D, *E
+```graph
+node Node A 0 0.5 server
+node Node B 0 1.5 server
+node Node D 1 0 server
+node Node C 1 1 server
+node Node E 1 2 server
+Node A -> Node B
+Node A -> Node C
+Node A -> Node D
+Node A -> Node E
+Node B -> Node C
+Node C -> Node D
+Node C -> Node E
+start Node A: leader term 4
+start Node B: term 4
+start Node C: term 4
+start Node D: term 4
+start Node E: term 4
+step Normal. Node A is the leader of term 4. Its heartbeats tell the others that it is alive. | Node A -> Node B: heartbeat | Node A -> Node C: heartbeat | Node A -> Node D: heartbeat | Node A -> Node E: heartbeat
+step The network is cut. Node A still reaches B, but its heartbeats to C, D and E get lost. | Node A -> Node B: heartbeat | Node A -x Node C: heartbeat | Node A -x Node D: heartbeat | Node A -x Node E: heartbeat
+step Node C hears nothing until its timeout ends. It raises the term to 5 and asks for votes. | Node C: *candidate term 5 | Node C -> Node D: vote for me | Node C -> Node E: vote for me
+step D and E say yes. With its own vote, C has 3 of 5. That is a majority, so C is the new leader. | Node D -> Node C: yes | Node E -> Node C: yes | Node C: *leader term 5 | Node D: term 5 | Node E: term 5
+step Node A does not know this. It accepts write x, but finds only 2 of 5 nodes, so it never confirms x. | Node A -> Node B: write x | Node A: leader term 4, !x | Node B: term 4, !x
+step Node C accepts write y. 3 of 5 nodes store it, so y is confirmed. | Node C -> Node D: write y | Node C -> Node E: write y | Node C: leader term 5, *y | Node D: term 5, *y | Node E: term 5, *y
+step The cut is repaired. A sees the higher term and steps down. The unconfirmed x is removed, and y is copied. | Node C -> Node A: term 5 and y | Node C -> Node B: term 5 and y | Node A: term 5, *y | Node B: term 5, *y
 ```
 
-A can still receive a write, but it finds only 2 of 5 nodes and never confirms it. C finds 3 and continues. When the network heals, A steps down and its unconfirmed writes are removed.
+At one moment there were two leaders, but only one of them could confirm a write.
 
-> Likely next question: "What is split brain?" Two nodes both act as leader after a network cut. Majority voting stops the smaller side from committing. An old leader may still *believe* it leads for a moment, so outside systems should check a fencing token.
+> Likely next question: "What is split brain?" Two nodes both act as leader after a network cut. Majority voting stops the smaller side from committing. An old leader may still *believe* it leads for a moment, so outside systems should check a fencing token, a number that grows with each new leader. Raft's term can serve as this number.
 
 ```real
 Where: A group of five cache servers for a travel search, and a small three-node cluster that decides which server runs the nightly price import. The first uses a hash ring, the second uses majority votes.
@@ -1102,6 +1199,8 @@ Asha: 0-3 read 1; 3-10 wait; 10-13 write 0
 Ben: 1-4 read 1; 4-11 wait; 11-14! write 0
 ```
 
+Either nobody can come between the check and the write, or the write notices that somebody did:
+
 | Fix | How | When |
 |---|---|---|
 | Atomic update | `UPDATE ... SET n = n - 1 WHERE n > 0` | Best default for counters |
@@ -1109,25 +1208,34 @@ Ben: 1-4 read 1; 4-11 wait; 11-14! write 0
 | Optimistic lock | `UPDATE ... WHERE version = 7`, retry if 0 rows | Conflicts are rare |
 | In-process lock | `synchronized`, mutex | Only one server owns the data |
 
+The **atomic update** puts check and write into one statement, so the database does both in one step. The **pessimistic lock** makes everybody else who wants to change the row wait until you are done. The **optimistic lock** lets everybody read, and saves only if the row still has the version that was read.
+
 An in-process lock does nothing once you run two servers. "Race conditions: how two correct threads give a wrong result" and "Beyond one process: why your lock does not protect two servers" in the topic Concurrency go through each fix from the inside.
 
 A **deadlock** is two holders each waiting for the other. Take locks in the same order everywhere, for example by account ID from low to high, and keep transactions short.
 
 ```graph
-node Transfer 1 0 0
-node Account B 2 0 store
-node Transfer 2 2 1
+node Transfer 1 0 0 arrow-left-right
 node Account A 0 1 store
-Transfer 1 -> Account B: waits for
-Account B -> Transfer 2: locked by
-Transfer 2 -> Account A: waits for
-Account A -> Transfer 1: locked by
+node Account B 1 0 store
+node Transfer 2 1 1 arrow-left-right
+Transfer 1 -> Account A
+Transfer 1 -> Account B
+Transfer 2 -> Account B
+Transfer 2 -> Account A
+step Transfer 1 locks account A. Nobody else may change this row now. | Transfer 1 -> Account A: lock | Account A: *locked by 1
+step At the same time, Transfer 2 locks account B. | Transfer 2 -> Account B: lock | Account B: *locked by 2
+step Transfer 1 also needs account B. Transfer 2 holds it, so Transfer 1 waits. | Transfer 1 -> Account B: lock | Transfer 1: !waits for B
+step Transfer 2 also needs account A, and waits too. Each one holds what the other needs. | Transfer 2 -> Account A: lock | Transfer 2: !waits for A
+step The database finds the circle and cancels Transfer 2. So account B is free again. | !Transfer 2 | Transfer 2: cancelled | Account B: -
+step Transfer 1 gets the lock on account B and can finish. | Transfer 1 -> Account B: lock | Account B: *locked by 1 | Transfer 1: done
+step Both accounts are free. The app runs Transfer 2 once more, and now it succeeds. | Account A: - | Account B: - | +Transfer 2 | Transfer 2: done
 ```
 
-The arrows form a circle, so nobody can move. If both transfers lock account A first, one simply waits for the other and the circle cannot appear. Databases detect a deadlock and cancel one transaction, so your code should be ready to run it again.
+If both transfers lock account A first, one waits for the other at the start, and the circle cannot appear. Databases detect a deadlock and cancel one transaction, so your code should be ready to run it again.
 
 ## Monitoring
-Watch four signals for each service: **latency, traffic, errors, saturation**. Use percentiles, not only the average. If 98 requests take 50 ms and 2 take 5 seconds, the average is 149 ms and the median is 50 ms. Only **p99** shows the 5 second users. Sort all times: 99% of them are at or below p99, and the median (p50) is the one in the middle.
+Watch four signals for each service: **latency** (how long answers take), **traffic** (how many requests come), **errors**, and **saturation** (how full the service is, for example its queue or its memory). Use percentiles, not only the average. If 98 requests take 50 ms and 2 take 5 seconds, the average is 149 ms and the median is 50 ms. Only **p99** shows the 5 second users. Sort all times: 99% of them are at or below p99, and the median (p50) is the one in the middle.
 
 - **Metrics** tell you that something is wrong.
 - **Traces** tell you where the time went.
@@ -1200,24 +1308,31 @@ Requests do not arrive evenly. When a server is nearly full, each small burst ha
 95% busy: 20 times
 ```
 
-The formula is `1 / (1 - utilisation)`. Real servers have many workers and bend later, but the shape is the same: slow, slow, then a wall. So plan for about 60% at the peak, and count this with one machine or one zone already missing. Not 95%.
+The formula is `1 / (1 - utilisation)`, and **utilisation** is the busy share of the time. At 90% it gives 1 / 0.1 = 10. Real servers have many workers and bend later, but the shape is the same: slow, slow, then a wall. So plan for about 60% at the peak, and count this with one machine or one zone already missing. Not 95%.
 
 ## The vicious circle
 ```graph
-node Slow replies 0 0 bad
-node Timeouts 2 0
-node Retries 1 1
-Slow replies -> Timeouts: clients give up
-Timeouts -> Retries: and try again
-Retries -> Slow replies: more load
+node Clients 0 0 users
+node Queue 1 1 queue
+node Server 2 0 server
+Clients -> Queue
+Queue -> Server
+Server --> Clients
+step Normal load. Requests arrive, wait for a moment and are answered. | Queue: A | Server: B
+step A burst arrives, faster than the server can work. The queue grows. | Clients -> Queue: C, D, E | Queue: A, *C, *D, *E
+step Client A has waited too long. It gives up, but its request stays in the queue. | Queue: !A, C, D, E | *Clients
+step Client A tries again. The queue now holds A twice: more load, but no new customer. | Clients -> Queue: A again | Queue: !A, C, D, E, *A again
+step The server works on the old A. Nobody is waiting for that answer any more. | Queue -> Server: A | Server: !A | Queue: C, D, E, A again
+step The answer arrives too late and is thrown away. Meanwhile C has given up too. | Server -x Clients: answer A | Queue: !C, D, E, A again
+step The server is 100% busy, but hardly any work is useful. More load now means fewer good answers. | !Server | Queue: !C, !D, !E, !A again
 ```
 
-The server still works on requests whose clients have left. So the useful output *falls* while the load rises. Retries also multiply along a chain. If three layers each try 3 times, one click can become 27 calls to the database. **Retry in one layer only**, with backoff and jitter. "Overload and resilience: retries, breakers, shedding, cells" in the topic Distributed Systems calculates when such a circle no longer ends by itself.
+The server still works on requests whose clients have left. So the useful output *falls* while the load rises. Retries also multiply along a chain. If three layers each try 3 times, one click can become 27 calls to the database. **Retry in one layer only**, with **backoff** (each pause is longer than the last) and **jitter** (a random part in each pause, so that not all clients return at the same moment). "Overload and resilience: retries, breakers, shedding, cells" in the topic Distributed Systems calculates when such a circle no longer ends by itself.
 
 ## Five defences, from the outside in
-1. **Rate limit** per client at the gateway, with 429.
+1. **Rate limit** per client at the gateway. A client that sends too much gets the status 429, "too many requests".
 2. **Limit every queue and pool.** An endless queue only turns errors into very long waits.
-3. **Load shedding**: when full, reject at once with 503. A fast "no" is better than a slow timeout.
+3. **Load shedding**: when full, reject at once with 503, "service unavailable". A fast "no" is better than a slow timeout.
 4. **Reduced service**: switch off recommendations, serve older cached data, keep checkout alive.
 5. **Autoscaling** adds capacity, if the app servers are the limit.
 
@@ -1229,6 +1344,10 @@ unit min
 Traffic: 0-4 normal; 4-20 double
 New servers: 4-9! start and warm up; 9-20 help
 Shedding: 4-9 reject the extra requests; 9-20 off
+step 2 Normal traffic. The servers that run are enough.
+step 4 The traffic doubles within a moment. New servers are ordered, but they are not ready.
+step 7 The dangerous gap: double load, old capacity. Only rejecting the extra requests keeps the service alive.
+step 9 The new servers are warm and take their share. Nothing has to be rejected any more.
 ```
 
 The times are an example. Measure your own. The point is the gap: other defences must carry the first minutes.
@@ -1254,6 +1373,8 @@ Story: On 4 January 2021 Slack's cloud network links were overloaded. Threads wa
 
 @@lesson Where data lives: files, copies and regions
 ## Three kinds of storage
+A server can use a disk in three ways. **Block** storage is a raw disk that the server formats itself. **File** storage is a shared folder on the network. **Object** storage is a service that keeps whole files under a name, the key, and is used over HTTP.
+
 | | Block | File | Object |
 |---|---|---|---|
 | Looks like | A raw disk | Folders over the network | Key, content and metadata over HTTP |
@@ -1309,7 +1430,30 @@ The copies are a little late. So search may show a product that is sold out, and
 | Bug writes bad data for a week | No | Yes, if you keep old ones |
 | Whole region is lost | Only in another region | Only in another region |
 
-With **point-in-time recovery**, you restore the last full copy and replay the log up to one minute before the mistake. Do this on a **new** server and copy the lost rows back from there. If you replace the whole database instead, all good writes after the mistake are gone too. A backup that was never restored is only a hope. Test it on a schedule and write down how long it takes: that is your real RTO. The steps and the time of a restore are calculated in "Backups, silent corruption and schema changes on a live table" in the topic Storage Engines.
+The second line is the important one. Watch a wrong `DELETE` and the way back:
+
+```graph
+node Primary 0 0 store
+node Replica 1 0 store
+node Backup 0 1 archive
+node New server 1 1 server
+Primary -> Replica
+Primary -> Backup
+Backup -> New server
+New server -> Primary
+start Primary: orders 1-100
+start Replica: orders 1-100
+step Each night a full copy goes to the backup. During the day, the log of all changes is saved there too. | Primary -> Backup: copy and log | Backup: full copy, log of changes
+step Someone runs a wrong DELETE. The orders are gone on the primary. | Primary: !1-100 deleted
+step The replica repeats every change at once, also this one. It cannot know that it was a mistake. | Primary -> Replica: DELETE | Replica: !1-100 deleted
+step The backup still has the full copy, and its log says what happened at which time. | *Backup
+step On a new server, the copy is restored and the log is replayed up to one minute before the DELETE. | Backup -> New server: copy and log | New server: *orders 1-100
+step Meanwhile the shop went on. The new server does not have the new orders, so it must not replace the primary. | Primary -> Replica: 101-105 | Primary: !1-100 deleted, orders 101-105 | Replica: !1-100 deleted, orders 101-105
+step Only the lost rows are copied back. The new orders are still there. | New server -> Primary: orders 1-100 | Primary: *orders 1-100, orders 101-105
+step The replica receives the rows like any other change. | Primary -> Replica: orders 1-100 | Replica: *orders 1-100, orders 101-105
+```
+
+Restoring the last full copy and replaying the log up to a chosen moment is called **point-in-time recovery**. Do it on a **new** server. If you replace the whole database instead, all good writes after the mistake are gone too. A backup that was never restored is only a hope. Test it on a schedule and write down how long it takes: that is your real RTO. The steps and the time of a restore are calculated in "Backups, silent corruption and schema changes on a live table" in the topic Storage Engines.
 
 ## More than one region
 Reasons: users far away wait for the distance, or the business must survive the loss of a region.
@@ -1862,7 +2006,7 @@ API -> KMS: keys
 API -> Audit log: who read what
 ```
 
-At each arrow ask four questions. Who is calling? May they do this? Can somebody read or change it on the way? Will we see it later if something was wrong?
+**KMS** is a key management service, a separate system that keeps encryption keys. Step 4 explains it. At each arrow ask four questions. Who is calling? May they do this? Can somebody read or change it on the way? Will we see it later if something was wrong?
 
 ## Step 3. Encryption: say what it protects against
 | Layer | Protects against | Does not help against |
@@ -1871,7 +2015,7 @@ At each arrow ask four questions. Who is calling? May they do this? Can somebody
 | Disk encryption, at rest | A stolen disk. Backup files only if they are encrypted too | Anyone who can run SQL |
 | Field encryption in the app | A leaked database or a curious administrator | A hacked app that holds the keys |
 
-A field that is encrypted with a random value cannot be searched or sorted. To find a patient by phone, store an extra column with a **keyed hash** (HMAC) of the number and compare that.
+Good encryption mixes a new random value, the **IV**, into each field. So the same phone number looks different in every row, and the column cannot be searched or sorted. To find a patient by phone, store an extra column with a **keyed hash** (HMAC) of the number and compare that.
 
 ```js
 function encrypt(plain, key) {
@@ -1982,6 +2126,8 @@ Story: In March 2019 Facebook said that a routine review had found some user pas
 Two questions often come at the end: "How do you show the shop owner live numbers?" and "What does this cost?" Both are about large amounts of simple data.
 
 ## Why not query the main database?
+The main database handles many small transactions (**OLTP**, online transaction processing). A report reads huge amounts to answer one question (**OLAP**, online analytical processing). These are different kinds of work:
+
 | | Main database (OLTP) | Analytics store (OLAP) |
 |---|---|---|
 | Typical query | One order by ID | Clicks per product for a month |
@@ -2041,7 +2187,20 @@ GROUP BY 1, 2
 ON CONFLICT (minute, product_id) DO UPDATE SET clicks = excluded.clicks;
 ```
 
-It **replaces** the number and does not add to it. In a test with SQLite, minute 10:00 of product 9 had 2 clicks. Running the job again still gave 2. After the late event e4 arrived, the next run gave 3. The raw table has `event_id` as primary key, so a repeated event was ignored.
+It **replaces** the number and does not add to it. This was tested with SQLite. The boxes show the raw events of minute 10:00 for product 9, and then the saved sum:
+
+```cells
+First run: e1, e2, *sum 2
+Same job again: e1, e2, *sum 2
+e4 arrives late: e1, e2, *e4, sum 2
+Next run: e1, e2, e4, *sum 3
+step The job counts minute 10:00 for the first time. It finds two clicks and saves the sum 2.
+step The job runs again, for example after a crash. It writes 2 over the 2. Adding would have given 4.
+step The phone leaves the tunnel, and e4 arrives. It belongs to 10:00, but the saved sum is still 2.
+step The next run counts again and saves 3. The late click is included, and no click counts twice.
+```
+
+The raw table has `event_id` as primary key, so a repeated event was ignored.
 
 ## Batch or stream?
 Ask how old the number may be. "Yesterday" is a nightly job, and that is the simplest system. "Five minutes" can be this small job on a timer. Only "a few seconds" needs stream processing, with its extra work.
@@ -2068,7 +2227,7 @@ A year of raw events: 73 per month
 People worry about the events, but the images cost 40 times more. Halving the image size saves 1,500 a month. This is the use of a cost estimate: it shows **where** to work.
 
 ## Find the money in a drawing
-Costs sit on arrows as often as in boxes. Go through the drawing once with this list:
+Costs sit on arrows as often as in boxes, because clouds usually charge for traffic between zones. With three zones, a partner stands in another zone in 2 of 3 cases, if nobody takes care of it. Go through the drawing once with this list:
 
 ```
 An order event of 2 KB, 20 M per day, seen from the bill:
@@ -2191,9 +2350,31 @@ UPDATE progress SET position = :last WHERE log_partition = :p;   -- how far this
 COMMIT;
 ```
 
-If the counter dies before COMMIT, nothing happened. If it dies after COMMIT, the next one reads the position from this table and goes on there. If a batch still comes twice, every row is a conflict, and nothing is added.
+The **position** says how far the counter has read in the log. If the counter dies before COMMIT, nothing happened. If it dies after COMMIT, the next one reads the position from this table and goes on there. If a batch still comes twice, every row is a conflict, and nothing is added.
 
-Why is the position in the same transaction, and not only in the log system? Because the **database** can fail over to a copy that is a little behind. Then the last votes are gone. Here the position goes back together with them, and the counter reads the missing votes again from the log. A position kept elsewhere would say "done", and confirmed votes would be lost.
+Why is the position in the same transaction, and not only in the log system? Because the **database** can fail over to a copy that is a little behind. Then the last votes are gone. Here the position goes back together with them, and the counter reads the missing votes again from the log. A position kept elsewhere would say "done", and confirmed votes would be lost. Step by step:
+
+```graph
+node Vote log 0 0 queue
+node Counter 1 0 calculator
+node Standby DB 0 1 store
+node Votes DB 1 1 store
+Vote log -> Counter
+Counter -> Votes DB
+Votes DB -> Standby DB
+Counter -> Standby DB
+start Vote log: votes 1-1000, votes 1001-2000
+start Votes DB: position 0
+start Standby DB: position 0
+step The counter reads the first 1,000 votes from the log. | Vote log -> Counter: votes 1-1000 | Counter: votes 1-1000
+step One transaction saves these votes together with the position. | Counter -> Votes DB: votes + position | Votes DB: *1000 votes, *position 1000 | Counter: -
+step A moment later, the standby has the same votes and the same position. | Votes DB -> Standby DB: copy | Standby DB: 1000 votes, position 1000
+step The next 1,000 votes are saved. The standby has not received this change yet. | Counter -> Votes DB: votes + position | Votes DB: *2000 votes, *position 2000
+step The database dies. The standby takes over, and there the last 1,000 votes are missing. | !Votes DB | *Standby DB
+step The counter asks the new database for the position. The answer 1000 is old too, and that is good. | Standby DB -> Counter: position 1000 | Counter: go on from 1001
+step So the counter reads the missing votes again. The log still has them. | Vote log -> Counter: votes 1001-2000 | Counter: votes 1001-2000
+step Now they are saved again. No vote is lost, and none is counted twice. | Counter -> Standby DB: votes + position | Standby DB: *2000 votes, *position 2000 | Counter: -
+```
 
 And if a user sends a second vote with another choice, the API still answers 202, but only the first one counts. The app must say so on the screen.
 
@@ -2214,6 +2395,11 @@ unit s
 Voting: 0-20 200,000 per s; 20-120 40,000 per s
 1 database: 0-160! backlog, empty at 160
 2 databases: 0-53 backlog; 53-120 follows live
+step 10 Votes arrive four times as fast as one database can count. The rest waits safely in the log.
+step 20 The rush is over. 3 million votes wait for one database, or 2 million for two.
+step 53 Two databases have counted everything that came so far. One still has about 2.7 million waiting.
+step 120 The vote ends. Two databases are ready at once. One still has 2 million to count.
+step 160 One database is ready too, 40 s after the end. The limit is 60 s, so nothing may go wrong.
 ```
 
 "One database makes it with only 20 seconds to spare. If it fails over once, we miss the limit. So I take two, or four to have room, and add up the sums of all parts. The split by user keeps both votes of one person in the same place, so the key still finds the duplicate."
@@ -2409,7 +2595,7 @@ Business number > Requests at the worst minute > Limit of one unit, measured > U
 The example is the order API of a shop. Today: 900 requests per second in a normal peak. A sale brings 3 times that. The traffic grows by 8% per month.
 
 ## Step 1. Measure one unit: find the knee
-A **unit** is what you add when you need more, for example one container with 4 CPUs. Send it slowly rising traffic and write down latency and throughput:
+A **unit** is what you add when you need more, for example one container with 4 CPUs. Send it slowly rising traffic and write down latency and throughput. (**p50** is the time that half of the requests stay under, **p99** the time that 99% stay under.)
 
 | Sent per s | Answered per s | p50 | p99 | CPU |
 |---|---|---|---|---|
@@ -2725,6 +2911,8 @@ Three candidates for "send 300 emails per second at the peak, 5 million per day"
 | Read last week again | Only if you keep rows | No | **Yes** |
 | New system to run | None | One | One, larger |
 
+`SKIP LOCKED` is what makes a table work as a queue. Each worker locks the rows it takes, and the others skip locked rows instead of waiting for them. So two workers never hold the same job at the same time.
+
 Is "thousands" true for a table? I measured it. PostgreSQL 18 on a laptop, 600,000 waiting jobs, 8 connections:
 
 ```sql
@@ -2767,6 +2955,8 @@ searches:  1 - 9,000,000 / 10,000,000  = 10%
 ```
 
 ## Asking or pushing: 1 million open pages
+With **polling**, the page asks again and again. With **SSE** (server-sent events), it keeps one connection open, and the server sends a message when there is news. A **WebSocket** is such an open connection in which both sides can send.
+
 A page shows the status of an order. It changes about 5 times in 30 minutes.
 
 ```
@@ -2842,6 +3032,8 @@ A **hard** dependency must work, or the request fails. A **soft** one can be mis
 | Recommendations | 99.5% | Yes | No: leave the box out |
 | Email | 99.5% | Yes | No: send it later from a queue |
 
+If all parts must work, the availabilities multiply:
+
 ```
 All ten are hard:        0.9999² x 0.9995³ x 0.999² x 0.995³   = 98.1%   -> 13.4 hours down in 30 days
 Only the five that must: 0.9999² x 0.9995² x 0.999             = 99.78%  -> 1.6 hours
@@ -2855,7 +3047,26 @@ Only what must be hard: 1.6 hours per 30 days
 No server was added. Five dependencies became soft, and the downtime fell to an eighth. This is the cheapest improvement in most designs, and it starts with one question per box: **"What do we show without it?"**
 
 ## Step 2. Give the soft ones a time limit and an answer
-A soft dependency that is **slow** is still hard, until it has a timeout and a fallback. The same page in three languages: the price is required, the ratings are optional and take 2 seconds today.
+A soft dependency that is **slow** is still hard, until it has a timeout and a fallback (the answer you give without it). The reason is the threads. The app in this picture has three:
+
+```graph
+node Customers 0 0 users
+node Shop app 1 0 server
+node Price 0 1 coins
+node Ratings 1 1 star
+Customers -> Shop app
+Shop app -> Price
+Shop app -> Ratings
+start Shop app: 3 threads free
+step Normal. For each page, the app asks for the price and the ratings. Both answer quickly. | Shop app -> Price: price? | Shop app -> Ratings: ratings?
+step The ratings service hangs. Page 1 has its price, but its thread waits for the ratings. | !Ratings | Shop app -> Ratings: ratings? | Shop app: !page 1 waits, 2 threads free
+step More customers come. Each page takes a thread and waits too, until no thread is left. | Customers -> Shop app: pages 2 and 3 | Shop app: !page 1 waits, !page 2 waits, !page 3 waits
+step Page 4 gets no answer at all. A part that nobody needs has stopped the whole shop. | Customers -x Shop app: page 4 | !Shop app
+step Now the same with a time limit of 150 ms. The ratings still hang, but the app stops waiting. | +Shop app | Shop app -> Ratings: ratings? | Shop app: page 1, 2 threads free
+step The page goes out without ratings. Its thread is free again for the next customer. | Shop app -> Customers: page, no ratings | Shop app: 3 threads free
+```
+
+The same page in three languages: the price is required, the ratings are optional and take 2 seconds today.
 
 ```python
 import asyncio
@@ -2954,7 +3165,7 @@ The **blast radius** is the share of users or features that one fault reaches. A
 | A bad release | **All**, if released at once | 1%, then 10%, then all, with an automatic stop |
 | A wrong setting or flag | **All, within seconds** | The same steps as for a release |
 | An expired certificate | **All**, at one second | Renew automatically, alert 21 days before |
-| One customer with huge requests | All who share the queue | Limits per customer, own cells |
+| One customer with huge requests | All who share the queue | Limits per customer, own cells (separate copies of the system for groups of customers) |
 | DNS, login of the staff, the monitoring | All, and the **repair** too | A second way in that is tested |
 
 The upper lines get much attention. The middle ones cause more outages, because redundancy does not help: three zones run the same wrong setting.
@@ -3011,6 +3222,8 @@ Story: On 8 June 2021, a valid change by one Fastly customer triggered a bug tha
 Earlier lessons say **what** to watch: four signals, an SLO, an error budget. This one shows how the three kinds of data are made and stored, because this decides what they can answer and what they cost. OpenTelemetry itself, with a worked search for a slow request, is in "Finding a slow request with OpenTelemetry" in Microservices.
 
 ## One request, three traces of it
+One order leaves three kinds of data behind. A **metric** is a number, such as "orders so far: 81,204". A **log line** is a text about one event. A **trace** is the way of one request through all services, and each step on this way is a **span**.
+
 ```graph
 node Order service 0 1
 node Metrics store 1 0 store
@@ -3033,7 +3246,7 @@ Collector -> Trace store: 1% + errors
 | Cannot answer | Which user? | How is the trend over 90 days (too slow, too large) | Anything about requests that were not sampled |
 
 ## What they cost, with numbers
-A service with 50 copies and 3,000 requests per second:
+A metric is stored once for each combination of its **labels**, for example `route="/orders", status="2xx"`. Each combination is one **series**, a row of numbers over time. Now take a service with 50 copies and 3,000 requests per second:
 
 ```
 Metrics:  50 copies x 20 routes x 5 status classes x 12 numbers  = 60,000 series
@@ -3207,6 +3420,8 @@ Story: Uber's Spark jobs wrote up to 200 TB of logs on a busy day. With a compre
 Everything below follows from these two.
 
 ## The six phases
+Copying takes hours, and people change rows during this time. So the order matters: first start to save all changes, and only then copy the old rows. In the other order, every change between the copy and the start would be missing.
+
 ```graph
 node App 0 0
 node Old DB 1 0 store
@@ -3312,6 +3527,11 @@ Old DB: 0-10 normal; 10-13! refuses writes; 13-30 follows the new one
 Delay of the stream: 0-10 0.5 s; 10-12 falls to 0
 New DB: 12-13 takes over; 13-30 is the truth
 Users: 0-10 normal; 10-13! writes wait or repeat; 13-30 normal
+step 5 Normal work. The old database is the truth, and the new one follows half a second behind.
+step 10 The old database refuses writes from now on. So no new change can appear and be forgotten.
+step 12 The last changes have arrived. The delay is 0, and both databases are equal.
+step 12.5 First the stream is turned round. Then the route changes, and the new database takes the writes.
+step 20 The new database is the truth. The old one follows it, so the way back stays open.
 ```
 
 1. Raise a number, the **epoch**, in the shared configuration: 41 becomes 42. The old database refuses writes from now on.

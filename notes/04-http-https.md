@@ -1,7 +1,7 @@
 # HTTP, HTTPS and TLS
 > HTTP versions, caching, the TLS handshake, certificates and web security basics.
 @@lesson HTTP essentials
-HTTP is a **stateless** request and response protocol. The server keeps no memory between requests, so state travels in cookies or tokens.
+HTTP is a **stateless** request and response protocol. The server keeps no memory between requests. So each request must say again who you are, with a cookie or a token.
 
 ## Methods
 | Method | Safe | Idempotent | Use |
@@ -15,7 +15,7 @@ HTTP is a **stateless** request and response protocol. The server keeps no memor
 
 **Safe** means no intended change. **Idempotent** means that repeating the request leaves the server in the same state as sending it once. The response may differ: a second DELETE can return 404 and still be idempotent.
 
-Why this matters: the client cannot know whether a timeout happened before or after the work was done.
+Why this matters: when no answer comes in time (a timeout), the client cannot know whether the work was done. Is it safe to send the request again?
 
 ```seq
 Client -> Server: POST /orders
@@ -44,6 +44,8 @@ A client or proxy may repeat an idempotent request by itself. For a POST you nee
 | 500, 502, 503, 504 | Server, bad gateway, unavailable, gateway timeout | |
 
 ## Versions
+A **stream** is one request with its answer on a shared connection. A **frame** is one small piece of it. HPACK and QPACK replace repeated headers with short numbers.
+
 | | HTTP/1.1 | HTTP/2 | HTTP/3 |
 |---|---|---|---|
 | Transport | TCP | TCP | QUIC over UDP |
@@ -76,7 +78,9 @@ Story: Stripe explained this design in 2017. A call can fail before it arrives, 
 ```
 
 @@lesson Caching with HTTP headers
-There are two separate questions: *may I use my copy without asking?* (freshness) and *is my old copy still good?* (validation). What a browser or a CDN (a network of cache servers near the users) stores, and how it decides on a hit or a miss, is in the caching topic: "HTTP caching from the inside" and "CDN caches: keys, purging and private data".
+There are two separate questions: *may I use my copy without asking?* (freshness) and *is my old copy still good?* (validation). Example: for one hour the browser shows its copy of a picture without a request. After that it asks, "I have version v7. Is it still right?"
+
+What a browser or a CDN (a network of cache servers near the users) stores, and how it decides on a hit or a miss, is in the caching topic: "HTTP caching from the inside" and "CDN caches: keys, purging and private data".
 
 ## Freshness: Cache-Control
 | Directive | Meaning |
@@ -117,11 +121,13 @@ unit s
 Cached copy: 0-60 fresh, used at once; 60-90 stale, used; 90-120! must ask first
 ```
 
-Between second 60 and 90 the user still gets a fast answer, and the cache fetches a new copy in the background.
+Between second 60 and 90 the user still gets a fast answer, and the cache fetches a new copy in the background. The last part of the picture is reached only if nobody asks in this time.
 
 If the server sends no `Cache-Control` and no `Expires`, a cache may **guess** a lifetime, often from `Last-Modified`. So always send the header, even when the answer is "do not store".
 
 ## Validation: ETag
+An **ETag** is a short label for one version of a page. If the label is still right, the server does not send the body again:
+
 ```seq
 Browser -> Server: GET /profile
 Server --> Browser: 200, ETag "v7", body
@@ -152,7 +158,7 @@ There is an older pair for validation: `Last-Modified` in the response and `If-M
 - HTML: `no-cache`, so users pick up new asset names at once
 - Personal API data: `private, no-cache` or `no-store`
 
-> Dangerous mistake: a CDN caching a personalised response. User B then sees user A's data. Mark it `private`, and use `Vary` when a response depends on a request header.
+> Dangerous mistake: a CDN caching a personalised response. User B then sees user A's data. Mark it `private`. And use `Vary` when a response depends on a request header: `Vary: Accept-Language` makes the cache keep one copy for each language.
 
 ```seq
 User A -> CDN: GET /account
@@ -179,7 +185,7 @@ HTTPS is HTTP over TLS. It provides three things:
 2. **Integrity**: changes are detected.
 3. **Authentication**: you are talking to the real owner of the domain.
 
-It does not hide the destination IP, and the host name is usually visible in the SNI field unless Encrypted Client Hello is used.
+It does not hide the destination IP, and the host name is usually visible too. The browser sends it in the **SNI** field, so that the server can choose the right certificate. Encrypted Client Hello hides it.
 
 What someone on the same Wi-Fi can see of one HTTPS request:
 
@@ -195,6 +201,8 @@ HTTP response | Hidden: status, headers, body
 **Asymmetric** cryptography (key pairs) is slow. It is used to agree on a secret and prove identity. **Symmetric** encryption (AES-GCM, ChaCha20) is fast and protects the actual data.
 
 ## TLS 1.3 handshake
+In the handshake both sides agree on keys, and the server proves who it is:
+
 ```seq
 Client -> Server: ClientHello: key share, ciphers, SNI
 Server --> Client: ServerHello: key share
@@ -204,10 +212,10 @@ Client -> Server: Finished + first HTTP request
 ```
 
 - **1 round trip** in TLS 1.3, against 2 in TLS 1.2.
-- The keys come from an **ephemeral Diffie-Hellman** exchange. Both sides compute the same secret without sending it. The key shares in the picture are only the public halves, so everybody may see them.
+- The keys come from an **ephemeral Diffie-Hellman** exchange. Both sides compute the same secret without sending it. The key shares in the picture are only the public halves, so everybody may see them. "Ephemeral" means new for each connection and then thrown away.
 - The server signs the handshake with its private key, proving it owns the certificate.
 - **Forward secrecy**: stealing the server's private key later does not decrypt recorded traffic, because session keys were temporary.
-- **0-RTT** resumption sends data immediately, but an attacker can **replay** it. Allow it only for safe requests. "TLS up close: tickets, 0-RTT and how the chain is checked" shows such a replay.
+- With **0-RTT** resumption, a returning client sends its request in the very first message. But an attacker can copy this message and send it again (a **replay**). Allow it only for safe requests. "TLS up close: tickets, 0-RTT and how the chain is checked" shows such a replay.
 
 > A common wrong answer: "the client encrypts a secret with the server's public key". That was the old RSA key exchange. TLS 1.3 removed it.
 
@@ -232,7 +240,7 @@ Story: Heartbleed, in 2014, was a missing length check in OpenSSL that let anyon
 ```
 
 @@lesson Certificates and trust
-A certificate binds a **domain name to a public key**, signed by a certificate authority (CA).
+A certificate binds a **domain name to a public key**, signed by a certificate authority (CA). Your device has a list of CAs that it trusts, the **roots**. A root normally signs an **intermediate**, and this one signs the site's certificate:
 
 ```flow
 Root CA (in your OS or browser) > Intermediate CA > example.com certificate
@@ -242,7 +250,7 @@ Root CA (in your OS or browser) > Intermediate CA > example.com certificate
 1. Every signature in the chain, up to a trusted root.
 2. The host name is in the **Subject Alternative Name** list.
 3. The current time is within the validity dates.
-4. It has not been revoked, where this is checked.
+4. It has not been revoked (declared invalid by its CA), where this is checked.
 5. The server holds the matching private key (shown by the handshake signature).
 
 ## Failures you will meet
@@ -271,7 +279,7 @@ curl -v https://example.com
 ```
 
 ## mTLS
-In mutual TLS the client also presents a certificate. It is used between microservices, often automatically through a service mesh.
+In mutual TLS the client also presents a certificate. It is used between microservices, often automatically through a service mesh (small proxies next to the services).
 
 ```seq
 Orders service -> Payment service: ClientHello
@@ -311,7 +319,7 @@ Story: On 30 September 2021 an old root that had helped Let's Encrypt, DST Root 
 | `SameSite=Lax` or `Strict` | Most cross-site request forgery |
 
 ## Attacks to explain clearly
-- **XSS** (cross-site scripting): the attacker's script runs in your page. Escape output, use a framework that escapes by default, add a Content Security Policy.
+- **XSS** (cross-site scripting): the attacker's script runs in your page. Escape output, use a framework that escapes by default, add a Content Security Policy. This header says which scripts may run.
 - **CSRF** (cross-site request forgery): another site makes the user's browser send a request with their cookies. Use SameSite cookies and CSRF tokens. A CSRF token is a random value that your server puts into its own form and checks on return. The other site cannot read it, so its request fails. APIs that read a token from the `Authorization: Bearer` header are not exposed, because browsers do not attach it automatically. (HTTP Basic login is different: the browser does repeat those credentials by itself.)
 - **SQL injection**: use parameterised queries, never string concatenation.
 - **SSRF** (server-side request forgery): your server is tricked into fetching an internal URL, such as the cloud metadata address. Only the cloud machine itself can reach this address, and it can hand out temporary keys. Fetch only from a fixed list of allowed destinations.
@@ -319,25 +327,32 @@ Story: On 30 September 2021 an old root that had helped Let's Encrypt, DST Root 
 SSRF is easier to understand with a picture. The attacker cannot reach the internal address, but your server can:
 
 ```graph
-node Attacker 0 0 bad
-node Your app 1 0
-node Metadata service 2 0 store
-Attacker -> Your app: ?url=169.254...
-Your app -> Metadata service: fetches it
-Metadata service --> Your app: cloud keys
-Your app --> Attacker: cloud keys
+node Attacker 0 0 user-x
+node Your app 1 0 server
+node Metadata service 1 1 key
+Attacker -> Your app
+Your app -> Metadata service
+Attacker -> Metadata service
+start Metadata service: cloud keys
+step The attacker tries the metadata address directly. It works only from inside the cloud machine, so nothing arrives. | Attacker -x Metadata service: keys?
+step But your app has a friendly feature: it loads a picture from any URL. The attacker enters the internal address there. | Attacker -> Your app: url=169.254... | Your app: !url=169.254...
+step Your app runs inside. It fetches the address, and for the metadata service this is a normal request. | Your app -> Metadata service: GET
+step The service answers with temporary cloud keys. The app believes that this is the picture. | Metadata service -> Your app: cloud keys | Your app: !cloud keys
+step The app shows the "picture" to the user. Now the attacker has the keys. | Your app -> Attacker: cloud keys | Attacker: !cloud keys
+step The fix: the app has a list of allowed addresses. The same URL comes again, and it is not on the list. | Attacker -> Your app: url=169.254... | Attacker: - | Your app: *list of allowed
+step The app refuses and sends no request to the inside. The keys stay where they are. | Your app -> Attacker: refused | *Metadata service
 ```
 
 ## CORS
-The browser's same-origin policy stops scripts from **reading** responses from other origins. CORS headers relax this. An origin is scheme + host + port.
+Without a rule, any page that you open could read your mail. So the browser's same-origin policy stops scripts from **reading** responses from other origins. An origin is scheme + host + port. With CORS headers, a server says which other origins may read its answers.
 
-For requests that are not "simple" (a JSON content type, custom headers, PUT) the browser first sends an `OPTIONS` **preflight**.
+For requests that are not "simple" (a JSON content type, custom headers, PUT) the browser first sends an `OPTIONS` **preflight**: it asks for permission before it sends the real request.
 
 - CORS is enforced by **browsers**. It does not protect your API from curl or other servers.
 - `Access-Control-Allow-Origin: *` cannot be combined with credentials.
 
 ## HSTS
-`Strict-Transport-Security: max-age=31536000` tells the browser to use only HTTPS for the site. It blocks downgrade attacks after the first visit.
+`Strict-Transport-Security: max-age=31536000` tells the browser to use only HTTPS for the site. It blocks downgrade attacks after the first visit. In such an attack, somebody on the network keeps the user on plain HTTP.
 
 ```real
 Where: A job portal lets users enter the address of their profile picture, and the server downloads it. This is a small, friendly feature. It also lets a stranger choose which address **your server** calls.
@@ -399,16 +414,22 @@ The first line is the **status line**. HTTP/2 and HTTP/3 carry the same meaning 
 | `Retry-After` | Response | When to try again |
 | `X-Forwarded-For` | Request | Original client IP, added by proxies |
 
-Trust `X-Forwarded-For` only when your own proxy sets it. Any client can send that header with a false address.
+Behind a proxy, your app sees only connections from the proxy. So proxies write the client's address into `X-Forwarded-For` (XFF). Trust it only when your own proxy sets it. Any client can send that header with a false address:
 
 ```graph
 node Client 0 0 user
-node CDN 1 0
-node Balancer 2 0
-node App 3 0
-Client -> CDN: request
-CDN -> Balancer: XFF: client
-Balancer -> App: XFF: client, CDN
+node CDN 1 0 globe
+node Balancer 1 1 split
+node App 0 1 server
+Client -> CDN
+CDN -> Balancer
+Balancer -> App
+start Client: 198.51.100.7
+step An honest client sends no such header. The CDN writes down where the connection comes from. | Client -> CDN: request | CDN: *198.51.100.7
+step Now a client lies. It sends the header itself, with a false address. The CDN adds the real one behind it. | Client -> CDN: XFF: 10.0.0.1 | CDN: !10.0.0.1, *198.51.100.7
+step The balancer sees a connection from the CDN, so it adds the address of the CDN. | CDN -> Balancer: request + XFF | CDN: - | Balancer: !10.0.0.1, 198.51.100.7, *203.0.113.20
+step The app gets three addresses. If it takes the first one, it believes the lie. | Balancer -> App: request + XFF | Balancer: - | App: !10.0.0.1, 198.51.100.7, 203.0.113.20
+step You control two proxies, so the app takes the second from the right. Your own CDN wrote this one, and it is true. | App: ~10.0.0.1, *198.51.100.7, 203.0.113.20
 ```
 
 Each proxy adds the address that it received the connection from. So the reliable part is on the **right**. Count from the right by the number of proxies that you control. If you take the first value from the left, an attacker can choose it freely and avoid your rate limit.
@@ -519,7 +540,7 @@ From level 6 to 9 the gain is small. So use a middle level for answers that are 
 
 - **Compressed twice or never.** Decide for one layer, usually the proxy. Even with `gzip on`, Nginx compresses only `text/html`, so JSON needs `gzip_types application/json`.
 - **Very small answers** can become larger. Set a minimum of about 1 KB.
-- **Streaming.** A compressor collects data before it writes. Without a flush after each event, SSE messages arrive late and in groups.
+- **Streaming.** A compressor collects data before it writes. If your server sends live events (SSE), it must flush after each one. Otherwise they arrive late and in groups.
 - **Decompression bombs.** One megabyte of zeros is about 1 KB as gzip. If your API accepts compressed bodies, limit the size **after** decompression.
 
 **Secrets and compression.** If an answer contains a secret and also text that the attacker chose, the size gives a hint. I compressed a page with the hidden value `csrf=8f31ca97d2` and a search word. With the guess `csrf=8` the result had 73 bytes, and with the wrong guess `csrf=1` it had 74. A correct guess is a longer repeat, so it costs less. An attacker who can watch the size of encrypted answers finds the secret one character at a time. This attack is called **BREACH**. Give each response a differently masked CSRF token, or do not compress pages that mix secrets with user input.
@@ -637,7 +658,7 @@ A **JWT** has three parts: header, payload and signature. The server checks the 
 "Cookie or JWT?" is not a real choice. A cookie is a **place to carry** a value, and a JWT is a **kind of value**. A JWT can travel inside a cookie.
 
 ## "Log in with ..." over HTTP
-OAuth 2.0 lets an app act for you without seeing your password. OpenID Connect adds an **ID token** that says who you are. The recommended flow is the authorization code flow with **PKCE**.
+Here a **provider**, such as Google, checks the password, and your app only gets the result. OAuth 2.0 lets an app act for you without seeing your password. OpenID Connect adds an **ID token** that says who you are. The recommended flow is the authorization code flow with **PKCE**.
 
 ```seq
 Browser -> App: GET /login
@@ -745,7 +766,7 @@ openssl dgst -sha256 -verify site.pub -signature msg.sig msg.txt
 ```
 
 ## Diffie-Hellman with small numbers
-How can two strangers agree on a secret while someone listens? Public values: p = 23 and g = 5.
+How can two strangers agree on a secret while someone listens? Public values: p = 23 and g = 5. `5^6 mod 23` means: compute 5 to the power of 6, divide by 23 and keep only the remainder.
 
 | Step | Asha | Ravi |
 |---|---|---|
@@ -815,7 +836,7 @@ TLS is the newer name of the same protocol family. People still say "SSL certifi
 | TLS 1.3 | 2018 | Preferred |
 
 ## Reading a cipher suite name
-TLS 1.2: `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`
+A cipher suite is a set of methods that work together. Client and server choose one in the handshake, and its name lists the parts. TLS 1.2: `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`
 
 - `ECDHE`: how the keys are agreed. The last E means temporary, which gives forward secrecy.
 - `RSA`: how the server proves its identity.
@@ -839,6 +860,8 @@ Signature of the issuer | covers everything above
 The signature is at the end for a reason. If one letter in the certificate changes, the check fails.
 
 ## How you get one
+You create a key pair and send the CA a **CSR** (certificate signing request): your name and your public key. Before it signs, the CA checks that the name is yours:
+
 ```seq
 Server -> CA: CSR with name + public key
 CA --> Server: prove that you control the domain
@@ -1019,7 +1042,7 @@ Fix: Do the opposite. Parse the HTML and keep only a short list of allowed tags 
 Story: The author of the MySpace worm describes how his profile page ran a script for each visitor, added him as a friend, and copied itself to the visitor's profile. MySpace blocked script tags, event attributes and the word "javascript", but he found a gap in each filter. | https://sa.my/myspace/tech.html
 ```
 @@lesson CORS step by step, and how to debug it
-CORS errors are part of daily work, so interviewers ask about them often. The goal here is to know what happens on the network.
+A browser does not let a page read an answer from another origin, unless that server allows it. CORS (cross-origin resource sharing) is the set of headers for this permission. CORS errors are part of daily work, so interviewers ask about them often. The goal here is to know what happens on the network.
 
 ## Origin and site are different words
 | URL | Compared with `https://app.example.com` | Same origin? | Same site? |
@@ -1181,18 +1204,26 @@ After `101`, the same TCP connection carries small WebSocket frames in both dire
 > Security: the browser sends cookies with this request, and CORS does **not** apply to WebSocket. The server must check the `Origin` header itself. Otherwise another website can open a socket as the logged-in user.
 
 ## Many servers
-An open connection lives on **one** server. If Asha is on server 1 and Ravi is on server 2, a message must cross:
+An open connection lives on **one** server. If Asha is on server 1 and Ravi is on server 2, a message must cross. A **pub/sub** system does this: servers subscribe to topics, and it passes each published message to all subscribers.
 
 ```graph
 node Asha 0 0 user
-node Ravi 0 1 user
-node Server 1 1 0
-node Server 2 1 1
-node Pub/sub 2 0.5 queue
-Asha -> Server 1: 1. message
-Server 1 -> Pub/sub: 2. publish
-Pub/sub -> Server 2: 3. deliver
-Server 2 -> Ravi: 4. push
+node Server 1 1 0 server
+node Pub/sub 1 1 queue
+node Server 2 1 2 server
+node Ravi 0 2 user
+Asha -> Server 1
+Server 1 -> Pub/sub
+Pub/sub -> Server 2
+Server 2 -> Ravi
+start Server 1: holds Asha
+start Server 2: holds Ravi
+step Asha sends a message for Ravi. Server 1 looks at its own connections, and Ravi is not there. | Asha -> Server 1: hi, Ravi | Server 1: holds Asha, !Ravi?
+step Without a link between the servers, the message ends here. Ravi sees nothing, and nobody gets an error. | *Ravi | Server 1: holds Asha, !message stuck
+step Now with pub/sub. Server 2 holds the connection of Ravi, so it subscribes to messages for him. | Server 2 -> Pub/sub: subscribe Ravi | Pub/sub: *Ravi: server 2 | Server 1: holds Asha
+step Asha sends again. Server 1 does not need to know where Ravi is. It only publishes. | Asha -> Server 1: hi, Ravi | Server 1 -> Pub/sub: for Ravi: hi
+step Pub/sub passes the message to every server that subscribed to Ravi. Here this is server 2. | Pub/sub -> Server 2: for Ravi: hi | Server 2: holds Ravi, *hi | Pub/sub: Ravi: server 2
+step Server 2 holds the open connection, so it can push the message at once. | Server 2 -> Ravi: hi | Ravi: *hi | Server 2: holds Ravi
 ```
 
 Other things that you need in production, explained with numbers in "WebSocket and SSE at scale: frames, memory, slow clients and deployments":
@@ -1354,7 +1385,7 @@ TypeError: Failed to fetch
 The reason is only in the console, on purpose. A script should not learn details about another site. So your error log from users can never tell you *which* CORS rule failed. You must repeat the request yourself.
 
 ## The broken requests
-Each message starts with "Access to fetch at ... from origin ... has been blocked by CORS policy:". Here is the part that matters:
+Remember that a *preflight* is the OPTIONS request in which the browser first asks for permission. Each message starts with "Access to fetch at ... from origin ... has been blocked by CORS policy:". Here is the part that matters:
 
 | No. | Message after that | Cause | Fix on the server |
 |---|---|---|---|
@@ -1541,7 +1572,7 @@ Security headers are instructions from your server to the browser. They do not r
 `X-XSS-Protection` is an old header for a filter that current browsers do not have. Do not depend on it.
 
 ## A modern CSP uses a nonce
-The server creates a new random value for **each response** and puts it in the header and in its own script tags:
+How can the browser tell your script from an injected one? By a secret mark, the **nonce** ("number used once"). The server creates a new random value for **each response** and puts it in the header and in its own script tags:
 
 ```http
 Content-Security-Policy: default-src 'self'; script-src 'nonce-r4nd0m'; object-src 'none'; base-uri 'none'
@@ -1751,10 +1782,10 @@ Server --> Client: SETTINGS with ACK flag
 Server --> Client: HEADERS stream 1, DATA stream 1 (end)
 ```
 
-The first 24 bytes look like an HTTP/1.1 request with an impossible method. An old server answers with an error and does not misunderstand what follows. Over TLS both sides already agreed on `h2` during the handshake (ALPN), so no round trip is lost. The client may send its first request before it has seen the server's SETTINGS.
+The first 24 bytes look like an HTTP/1.1 request with an impossible method. An old server answers with an error and does not misunderstand what follows. Over TLS both sides already agreed on `h2` during the handshake, so no round trip is lost. The field for this is called **ALPN**: the client lists its protocols, and the server picks one. The client may send its first request before it has seen the server's SETTINGS.
 
 ## HPACK, byte by byte
-This is the HEADERS frame for stream 1:
+**HPACK** is how HTTP/2 makes headers short. Both sides keep the same numbered tables of headers, and the sender sends the number instead of the text. This is the HEADERS frame for stream 1:
 
 ```text
 00 00 23   length 35
@@ -1796,7 +1827,7 @@ The **same** request again, on stream 3, is five bytes:
 Secrets need care. A header can be marked **never indexed**, and then no proxy on the way may store it in a table either. Libraries use this for short secrets that an attacker could try to guess.
 
 ## Two windows control the body
-A sender may send DATA only if **both** the stream and the whole connection have credit. Each starts with 65,535 bytes. HEADERS frames do not count.
+A fast sender must not flood a slow receiver. So the receiver gives **credit**, the *window*: the number of bytes that may still be sent. Each DATA frame uses some of it, and a WINDOW_UPDATE frame gives new credit. A sender may send DATA only if **both** the stream and the whole connection have credit. Each starts with 65,535 bytes. HEADERS frames do not count.
 
 I asked the same server for 100,000 bytes and sent no WINDOW_UPDATE:
 
@@ -1808,7 +1839,22 @@ DATA 16347   total 65499
 (silence)
 ```
 
-Why 65,499 and not 65,535? The two earlier answers had 18 bytes each. The new stream had its full 65,535, but the **connection** had only 65,535 - 36 = 65,499 left. The smaller number wins. After I sent WINDOW_UPDATE with 40,000 for stream 0 (the connection) **and** for stream 5, the other 34,501 bytes came.
+Why 65,499 and not 65,535? The two earlier answers had 18 bytes each. The new stream had its full 65,535, but the **connection** had only 65,535 - 36 = 65,499 left. The smaller number wins. After I sent WINDOW_UPDATE with 40,000 for stream 0 (the connection) **and** for stream 5, the other 34,501 bytes came. The same story with both credits after each step:
+
+```graph
+node Client 0 0 laptop
+node Server 1 0 server
+Client -> Server
+start Server: connection 65,499, stream 65,535
+start Client: 0 bytes
+step The client asks for 100,000 bytes on stream 5. Two earlier answers have already used 36 bytes of the connection credit. | Client -> Server: GET 100,000 bytes
+step The first DATA frame. Every byte counts twice: for its stream and for the connection. | Server -> Client: DATA 16,384 | Server: *connection 49,115, *stream 49,151 | Client: 16,384 bytes
+step Two more full frames. Both credits become smaller by the same amount. | Server -> Client: 2 x DATA 16,384 | Server: connection 16,347, stream 16,383 | Client: 49,152 bytes
+step The next frame is a little smaller, because the connection allows only 16,347 bytes. | Server -> Client: DATA 16,347 | Server: !connection 0, stream 36 | Client: 65,499 bytes
+step Silence. The stream still has 36 bytes, but the connection has nothing. No packet is lost, and still nothing moves. | !Server
+step The client gives new credit, 40,000 bytes for the connection and 40,000 for the stream. | Client -> Server: 2 WINDOW_UPDATE | +Server | Server: *connection 40,000, *stream 40,036
+step The server can send the rest at once. | Server -> Client: 34,501 bytes | Server: connection 5,499, stream 5,535 | Client: *100,000 bytes
+```
 
 This has a consequence for design. Speed is at most window divided by round trip:
 
@@ -1834,7 +1880,7 @@ d6                  :scheme http      (static entry 22)
 
 I built these bytes by hand from RFC 9204. A real client would use `https` (entry 23), because HTTP/3 always runs over TLS.
 
-Why not simply use HPACK? HPACK needs all header blocks in the **same order** on both sides. In QUIC, stream 3 may arrive before stream 1. With HPACK, stream 3 could point to an entry that is not there yet. **QPACK** therefore sends table changes on a stream of their own:
+Why does HTTP/3 not use HPACK? HPACK needs all header blocks in the **same order** on both sides. In QUIC, stream 3 may arrive before stream 1. With HPACK, stream 3 could point to an entry that is not there yet. **QPACK** therefore sends table changes on a stream of their own:
 
 ```layers
 Control stream (type 0x00) | SETTINGS first, later GOAWAY
@@ -1870,7 +1916,7 @@ Story: Cloudflare measured slow HTTP/2 uploads on a path with 200 Mbit/s and 40 
 "How TLS works" explained the first handshake. This lesson covers what happens on the **second** visit, and how a client really decides that a certificate is good. All outputs come from OpenSSL 3.0 and a small test CA on my machine.
 
 ## Why a second handshake can be cheaper
-In a full handshake the server sends its certificates and signs. The signature is the most expensive step for a server, and the certificates are most of the bytes. If both sides still share a secret from last time, neither is needed.
+In a full handshake the server sends its certificates and signs. The signature is the most expensive step for a server, and the certificates are most of the bytes. If both sides still share a secret from last time, neither is needed. So after the first handshake the server gives the client a **ticket**, and the client shows it on the next visit:
 
 ```seq
 Client -> Server: ClientHello
@@ -1933,7 +1979,25 @@ Hour 3: *write with C, read B, read A
 Do not keep one key for a year. Whoever steals it can open all tickets that were recorded. TLS 1.3 normally runs a new Diffie-Hellman exchange during resumption too, so the traffic stays protected, but **early data does not have this protection**.
 
 ## 0-RTT, tested
-With early data, the request travels in the first packet, encrypted with a key from the ticket. I sent `POST /pay amount=50` as early data, three times with the **same** ticket:
+With early data, the request travels in the first packet, encrypted with a key from the ticket. This is what an attacker can do with it:
+
+```graph
+node Client 0 0 user
+node Server 1 0 server
+node Attacker 0.5 1 user-x
+Client -> Server
+Client -> Attacker
+Attacker -> Server
+start Client: ticket
+step A returning client sends a payment as early data. The server accepts it at once and pays. | Client -> Server: POST /pay 50 | Server: 1 payment
+step An attacker on the network has copied the packets. They are encrypted, so the attacker cannot read them. | Client -> Attacker: copy | Attacker: ~encrypted packets
+step But the attacker can send the same bytes again. For the server they are a correct request, and it pays twice. | Attacker -> Server: same packets | Server: !2 payments
+step The same again, now with a server that accepts each ticket only once. It pays and marks the ticket. The attacker copies again. | Client -> Server: POST /pay 50 | Client -> Attacker: copy | Server: 1 payment, *ticket used
+step The copy arrives. The ticket was already used, so the server ignores the early data and asks for a full handshake. | Attacker -> Server: same packets | Server -> Attacker: full handshake | Server: 1 payment, ticket used
+step The attacker does not have the client's keys and cannot finish the handshake. It stays at one payment. | Attacker: !cannot continue | *Server
+```
+
+I tested both servers. I sent `POST /pay amount=50` as early data, three times with the **same** ticket:
 
 | Server setting | First | Second | Third | Payments seen |
 |---|---|---|---|---|
@@ -2032,17 +2096,7 @@ Story: Cloudflare described in 2015 how it shares ticket keys between all its se
 
 
 @@lesson Request smuggling, byte by byte
-Behind a proxy, requests of **different users** travel one after the other on the same TCP connection to the backend. There is no line between them. The only thing that separates your request from the next one is agreement on **where the body ends**. If proxy and backend disagree, one user can put bytes in front of another user's request.
-
-```graph
-node Attacker 0 0 bad
-node Victim 0 1 user
-node Proxy 1 0.5
-node Backend 2 0.5
-Attacker -> Proxy: own connection
-Victim -> Proxy: own connection
-Proxy -> Backend: one shared connection
-```
+Behind a proxy, requests of **different users** travel one after the other on the same TCP connection to the backend. There is no line between them. The only thing that separates your request from the next one is agreement on **where the body ends**. If proxy and backend disagree, one user can put bytes in front of another user's request. This attack is called **request smuggling**.
 
 ## The request with two lengths
 HTTP/1.1 knows two ways to give the length, `Content-Length` and `Transfer-Encoding: chunked`. This request uses both:
@@ -2066,9 +2120,26 @@ The last line has no line break at the end. Now two programs read the same bytes
 | Proxy | `Content-Length: 43` | all 43 bytes | Nothing. It sees one harmless search |
 | Backend | `chunked` | the chunk `0` | `GET /admin/export ...` is the start of the next request |
 
-The proxy checked `/search` and allowed it. It never saw `/admin/export`, so a rule that blocks `/admin` at the proxy does not help.
+The proxy checked `/search` and allowed it. It never saw `/admin/export`, so a rule that blocks `/admin` at the proxy does not help. Here is the whole attack in order:
 
-Then the victim's request arrives on the same connection and is glued to the open line:
+```graph
+node Attacker 0 0 user-x
+node Victim 1 0 user
+node Proxy 0.5 1 router
+node Backend 0.5 2 server
+Attacker -> Proxy
+Victim -> Proxy
+Proxy -> Backend
+step The attacker sends one POST with both length headers. A second request is hidden in its body. | Attacker -> Proxy: POST /search | Proxy: POST /search, ~43 bytes of body
+step The proxy uses Content-Length. For it, all 43 bytes are one harmless body, and it passes everything on. | Proxy -> Backend: POST /search | Proxy: - | Backend: POST /search, GET /admin/export
+step The backend uses the chunks. At the chunk 0 the body ends, so it answers the search. | Backend -> Proxy: answer to /search | Backend: !GET /admin/export
+step The rest stays in the connection. For the backend it is the start of a next request that is not complete yet. | *Backend
+step Now a victim opens the account page. The proxy uses the same backend connection for this request. | Victim -> Proxy: GET /account | Proxy: GET /account, cookie of victim
+step The bytes of the victim come directly after the rest. The backend reads both as one request. | Proxy -> Backend: GET /account | Proxy: - | Backend: !GET /admin/export, !cookie of victim
+step The fix: the proxy refuses a request with two lengths and closes the connection. No bytes reach the backend. | Attacker -> Proxy: POST /search | Proxy -> Attacker: 400 | Proxy: *two lengths: no | Backend: -
+```
+
+These are the bytes that the backend joined in step 6. The victim's request is glued to the open line:
 
 ```text
 GET /admin/export HTTP/1.1
@@ -2202,6 +2273,8 @@ Nginx -> App: 4
 ```
 
 ## The three codes, exactly
+Two TCP words appear in the table. **FIN** means "I have finished sending". **RST** means "this connection is not valid, stop at once".
+
 | Code | The proxy says | What really happened at the next hop |
 |---|---|---|
 | 502 | "I got no valid answer" | Connection refused, RST or FIN before the answer, broken headers, headers too large, TLS failure |
@@ -2280,10 +2353,15 @@ Each hop waits for the next one. If the outer hop gives up first, the inner ones
 unit s
 Browser: 0-30 waits; 30-34! error, user clicks again
 Balancer, limit 60 s: 0-60 still waiting
-App, no limit: 0-60 query runs; 60-90! result for nobody
+App, no limit: 0-30 query runs; 30-90! works for nobody
+step 0 The browser sends the request. Each hop waits for the next one, and the app starts a slow query.
+step 30 The browser gives up first and shows an error. Nobody tells the app, so its query goes on for nobody.
+step 34 The user has clicked again. A second query of 90 seconds now runs next to the first one.
+step 60 The balancer gives up on the first request too. The app still works on it.
+step 90 The first query is ready, and nobody wants the result. The second one still runs.
 ```
 
-The user clicks again after 30 seconds and starts a **second** 90-second query. Each impatient user adds load, so a slow database becomes a dead one.
+The user clicks again after about 30 seconds and starts a **second** 90-second query. Each impatient user adds load, so a slow database becomes a dead one.
 
 In a good chain the limits get **shorter** toward the inside, and the innermost one fires first:
 
@@ -2302,7 +2380,7 @@ Do not mix up what a timeout measures. `proxy_read_timeout 60s` in Nginx is the 
 > Follow-up: *the idle limit must grow toward the app, but request limits must shrink. Is that a contradiction?* No. They are different clocks. One runs while **nothing** happens, the other while a request is in work.
 
 ## During a deployment
-An app that exits at once on SIGTERM produces 502 errors, because the proxy still sends requests to it for some seconds. The order that avoids them:
+To stop an app, the platform first sends it a signal, **SIGTERM** ("please end"). An app that exits at once on SIGTERM produces 502 errors, because the proxy still sends requests to it for some seconds. The order that avoids them:
 
 1. Report "not ready", or let a `preStop` hook sleep 5 to 15 seconds, while the app still answers.
 2. Stop accepting, send `Connection: close` or GOAWAY, and finish open requests.
@@ -2387,7 +2465,7 @@ Over HTTP/2 there is no `Upgrade`. RFC 8441 uses a special request: `:method CON
 
 So 100,000 idle connections need only about 400 MB in the kernel. Compression is usually the largest part. Turn it off for small messages, or use a smaller window (`server_max_window_bits`).
 
-Reaching the limit is rarely about memory. The usual order is: the file descriptor limit, then about 28,000 ports from **one** proxy address to **one** backend address, then CPU for sending to everybody.
+Reaching the limit is rarely about memory. The usual order is: the file descriptor limit (a process needs one number for each open socket, and the system allows only so many), then about 28,000 ports from **one** proxy address to **one** backend address, then CPU for sending to everybody.
 
 ## One slow client
 A phone in a tunnel still has an open connection, but reads nothing. Your messages pile up in several places:
@@ -2397,6 +2475,23 @@ publish() > send queue in your program > kernel send buffer > network > phone's 
 ```
 
 First the phone's buffer fills, then the kernel's, and then `write()` cannot continue. Most libraries do **not** stop you. They keep the data in memory. With 1,000 slow clients and 5 MB each, the server needs 5 GB and is killed, and all healthy clients lose their connection too.
+
+```graph
+node Server 0.5 0 server
+node Fast phone 0 1 smartphone
+node Slow phone 1 1 smartphone
+Server -> Fast phone
+Server -> Slow phone
+step Normal: each chat message goes to both phones at once. Nothing waits in the server. | Server -> Fast phone: message 41 | Server -> Slow phone: message 41 | Fast phone: 41 | Slow phone: 41
+step The slow phone goes into a tunnel. Its connection is still open, but it reads nothing more. | ~Slow phone
+step The fast phone gets the next message. For the slow one, the server keeps it in memory. | Server -> Fast phone: message 42 | Fast phone: 41, 42 | Server: *42 waits
+step Messages pile up, and many phones are slow like this one. The memory of the server is full. | Server: !memory full
+step The system kills the server. Now the healthy phone has lost its connection too. | !Server | Server: - | Fast phone: 41, 42, !no connection
+step The same again, now with a limit for each client. At the limit, the server closes the slow connection and frees its memory. | +Server | Server: *slow one closed | Fast phone: 41, 42
+step The fast phone does not notice anything. It gets the next message as always. | Server -> Fast phone: message 43 | Fast phone: 41, 42, 43
+step The slow phone is back. It connects again and asks for everything after 41. | +Slow phone | Slow phone -> Server: after 41? | Server: 42 and 43 saved
+step The server has saved the last messages and sends what was missed. | Server -> Slow phone: 42 and 43 | Slow phone: 41, 42, 43
+```
 
 You need a **limit for each client** and a rule for what happens when it is reached:
 

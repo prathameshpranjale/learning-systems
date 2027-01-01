@@ -23,13 +23,19 @@ add    i, i, 1                         prepare the next round
 The add takes 1 cycle. The load takes about 5 cycles if the data is in the nearest cache, and about 300 if it is in main memory. **The same line of code can differ in cost by a factor of 60.**
 
 ## Pipeline: an assembly line
-One instruction passes through several stages. The core does not wait for the last stage before it starts the next instruction.
+One instruction passes through several stages: **fetch** it, **decode** it (find out what it asks for), **execute** it, and **write** the result into a register. The core does not wait for the last stage before it starts the next instruction.
 
 ```timeline
 unit cycles
 Instruction 1: 0-1 fetch; 1-2 decode; 2-3 execute; 3-4 write
 Instruction 2: 1-2 fetch; 2-3 decode; 3-4 execute; 4-5 write
 Instruction 3: 2-3 fetch; 3-4 decode; 4-5 execute; 5-6 write
+step 0 The core fetches instruction 1. The other stages have nothing to do yet.
+step 1 Instruction 1 moves on to decode. So the fetch stage is free, and instruction 2 can enter.
+step 2 Now three instructions are in work at the same time, each one in another stage.
+step 4 Instruction 1 is finished after 4 cycles.
+step 5 Instruction 2 is finished only one cycle later, because most of its work was already done.
+step 6 Instruction 3 is finished too. Three instructions took 6 cycles. One after the other, they would need 12.
 ```
 
 Each instruction needs 4 cycles here, but one finishes every cycle. Real cores have about 15 to 20 stages, and they are also **superscalar**: they start several instructions per cycle, 4 to 8 on current server and laptop cores.
@@ -43,7 +49,20 @@ Suppose that instruction 1 is a load that takes 300 cycles. Instruction 2 needs 
 2. Each instruction waits until its inputs are ready, and then runs, in any order.
 3. Results become visible in the original order. This step is called **retire**. So a single thread never notices the shuffle.
 
-If the 300-cycle load is at the front, nothing behind it can retire. The buffer fills up, and then the core really stops. This is a **memory stall**. Most tools, including `top`, still report the core as 100% busy, because the thread is running from the view of the operating system.
+Here are the first four instructions in the buffer:
+
+```cells
+They enter: 1 load, 2 needs 1, 3 add, 4 add
+The core works ahead: 1 waits for DRAM, 2 waits for 1, *3 done, *4 done
+The data arrives: *1 done, *2 done, 3 done, 4 done
+They leave in order: *1 retires, *2 retires, *3 retires, *4 retires
+step Four instructions enter the buffer. Number 2 needs the result of the load. Numbers 3 and 4 do not.
+step The load needs 300 cycles. The core does not stand still: it finishes 3 and 4 first. But they may not leave yet.
+step The data is here. The load is done, and now number 2 can run as well.
+step All four leave in program order. For the program it looks as if they ran one after the other.
+```
+
+As long as the load at the front waits, nothing behind it can retire. New instructions keep coming in, so the buffer fills up, and then the core really stops. This is a **memory stall**. Most tools, including `top`, still report the core as 100% busy, because the thread is running from the view of the operating system.
 
 > This is why "CPU is at 90%" does not tell you what the problem is. The core may be calculating, or it may be waiting for memory. IPC tells the two apart.
 
@@ -88,7 +107,7 @@ With the normal `-O2` option, the same code took 33 ms and 35 ms: no difference.
 | Language | What matters |
 |---|---|
 | C, C++ | The compiler decides between a branch and a conditional move. `[[likely]]` only changes the code layout, it does not control the predictor |
-| Java | The JIT compiler watches the running program and lays out the common path first. A benchmark without warm-up measures the interpreter |
+| Java | The JIT compiler (it compiles the program while it runs) watches which path is common and lays it out first. A benchmark without warm-up measures the interpreter, which runs the code before it is compiled |
 | Python | One `a + b` runs through dozens of machine instructions and several branches in the interpreter. Your own `if` is a small part of the cost |
 
 ```real
@@ -101,6 +120,8 @@ Fix: Look at IPC before you pay. A low IPC with many cache misses asks for small
 
 @@lesson The memory hierarchy, and why DRAM is slow
 No memory is large, fast and cheap at the same time. So a computer has several, arranged in levels: small and fast near the core, large and slow far away. Each level keeps a copy of the data that was used most recently from the level below.
+
+The small, fast memories between the core and the main memory are called **caches**. They are numbered from the core outward: level 1 (L1), L2 and L3. If the core finds its data in a cache, that is a **hit**. If the data is not there, that is a **miss**, and the core must ask the next level.
 
 ## Sizes and speeds
 These are rounded teaching numbers for a 3 GHz server core of the years 2020 to 2025. **This page uses them in all examples.** The time is the total time to get the data if it is found at that level.
@@ -147,7 +168,7 @@ The last bars are slower than pure DRAM time, because the address translation al
 ## Why caches are SRAM and main memory is DRAM
 | | **SRAM** (caches) | **DRAM** (main memory) |
 |---|---|---|
-| One bit is | 6 transistors that hold each other in place | 1 transistor and 1 tiny capacitor |
+| One bit is | 6 transistors (electronic switches) that hold each other in place | 1 transistor and 1 tiny capacitor, which holds an electric charge |
 | Reading | Direct, does not disturb the value | Drains the capacitor, so the value must be written back |
 | Refresh | Not needed | Every cell, normally every 64 ms, because the charge leaks away |
 | Space and price per bit | High | Low |
@@ -155,20 +176,31 @@ The last bars are slower than pure DRAM time, because the address translation al
 Size alone also costs time. A signal must cross a larger area, and more entries must be selected. That is why even SRAM is slower when the cache is bigger.
 
 ## Inside DRAM: banks, rows and the row buffer
-A memory chip is a set of **banks**. Each bank is a large table with rows and columns. The chip cannot read one cell of the table directly. It must first copy a whole row, typically 8 KB across the chips of one memory module, into the **row buffer**. Then it can read columns from there.
+A memory chip is a set of **banks**. Each bank is a large table with rows and columns. The chip cannot read one cell of the table directly. It must first copy a whole row, typically 8 KB across the chips of one memory module, into the **row buffer**. Then it can read columns from there. Each bank has its own row buffer.
+
+The core sends an address to the **memory controller**, a part of the processor that gives the commands to the chips. How long the answer takes depends on the row that is open at that moment:
 
 ```graph
-node CPU core 0 0
-node Memory controller 1 0 queue
-node Bank 0 2 0 store
-node Bank 1 2 1 store
-node Row buffer 0 3 0
-node Row buffer 1 3 1
-CPU core -> Memory controller: address
+node Bank 0 0 0 store
+node Row buffer 0 1 0 scan-line
+node Memory controller 1 1 queue
+node Bank 1 0 2 store
+node Row buffer 1 1 2 scan-line
 Memory controller -> Bank 0
+Bank 0 -> Row buffer 0
+Row buffer 0 -> Memory controller
 Memory controller -> Bank 1
-Bank 0 -> Row buffer 0: open a row
-Bank 1 -> Row buffer 1: open a row
+Bank 1 -> Row buffer 1
+Row buffer 1 -> Memory controller
+start Bank 0: row 5, row 9
+start Bank 1: row 2
+step The core needs data from row 5 of bank 0. No row is open, so the bank first copies row 5 into its row buffer. | Memory controller -> Bank 0: open row 5 | Bank 0 -> Row buffer 0: row 5 | Row buffer 0: *row 5
+step Now the wanted column can be read. Opening and reading together take 21 ns. | Row buffer 0 -> Memory controller: 64 bytes | Memory controller: 64 bytes | *Row buffer 0
+step The next address is in row 5 too. The row is still open, so only the column must be read: 10 ns. | Row buffer 0 -> Memory controller: next 64 bytes | Memory controller: 64 bytes, next 64 bytes | *Row buffer 0
+step Another address is in bank 1. It opens its own row 2. Row 5 stays open in bank 0. | Memory controller: - | Memory controller -> Bank 1: open row 2 | Bank 1 -> Row buffer 1: row 2 | Row buffer 1: *row 2
+step Now an address in row 9 of bank 0. The row buffer is taken, so row 5 must be closed first. | Memory controller -> Bank 0: close row 5 | Row buffer 0: -
+step Only then can the bank open row 9. | Memory controller -> Bank 0: open row 9 | Bank 0 -> Row buffer 0: row 9 | Row buffer 0: *row 9
+step The column is read. Closing, opening and reading took 32.5 ns, three times as long as in an open row. | Row buffer 0 -> Memory controller: 64 bytes | *Row buffer 0
 ```
 
 So a DRAM access has three cases. The times are for a DDR4-3200 module sold as "16-18-18", where one memory clock is 0.625 ns:
@@ -194,7 +226,7 @@ The rest of the 100 ns is the way there and back: the search in L1, L2 and L3, t
 
 AMAT = 7,375 / 1,000 = **7.4 cycles**, about 2.5 ns. Only 0.5% of the loads go to DRAM, but they are 20% of the time.
 
-Textbooks write the same thing as a formula: hit time + miss rate × miss penalty, applied level by level. The miss rates are **local**, which means "of the loads that arrive at this level": L1 5%, L2 15 of 50 = 30%, L3 5 of 15 = 33.3%. The penalties are the extra cycles for each level: 10, 45 and 240.
+Textbooks write the same thing as a formula: hit time + miss rate × miss penalty, applied level by level. The miss rates are **local**, which means "of the loads that arrive at this level": L1 5%, L2 15 of 50 = 30%, L3 5 of 15 = 33.3%. The penalties are the extra cycles for each level: 15 − 5 = 10 for L2, 60 − 15 = 45 for L3, and 300 − 60 = 240 for DRAM.
 
 ```
 L3 part:  45 + 0.333 x 240 = 125
@@ -205,9 +237,9 @@ AMAT:      5 + 0.05  x 47.5 = 7.375 cycles
 Now a new release makes objects bigger, and 10 loads in 1,000 go to DRAM instead of 5. The sum becomes 945 × 5 + 525 + 600 + 3,000 = 8,850, so AMAT is 8.9 cycles: **20% slower from a change of half a percent**. Small changes in the miss rate matter, exactly as with the hit rate of a Redis cache.
 
 ## Latency and bandwidth are different limits
-**Latency** is how long one load takes. **Bandwidth** is how much data can flow per second. One channel of DDR4-3200 can move 3.2 billion transfers × 8 bytes = 25.6 GB per second.
+**Latency** is how long one load takes. **Bandwidth** is how much data can flow per second. A memory **channel** is one connection between the processor and its memory modules. One channel of DDR4-3200 can move 3.2 billion transfers × 8 bytes = 25.6 GB per second.
 
-If each load must wait for the previous one, you get 64 bytes every 100 ns, which is 0.64 GB per second: 2.5% of the channel. To use the bandwidth, many loads must be on the way at once. The core does this for you when the loads are independent, for example in a plain loop over an array. It cannot do it when the next address is inside the data that is still on its way, as in a linked list.
+Memory usually delivers blocks of 64 bytes (the next lesson explains them). If each load must wait for the previous one, you get one block every 100 ns, which is 0.64 GB per second: 2.5% of the channel. To use the bandwidth, many loads must be on the way at once. The core does this for you when the loads are independent, for example in a plain loop over an array. It cannot do it when the next address is inside the data that is still on its way, as in a linked list.
 
 ```real
 Where: Every estimate in a system design. "Data in memory" can mean 2 ns or 100 ns, and "in memory on another server" means 500 µs. Knowing the ladder tells you which step is worth removing.
@@ -252,7 +284,11 @@ Valid bit:3, Dirty bit:3, Tag:12, Data (64 bytes):40
 "48 KB of L1" counts only the data. The tags and the other bits come on top.
 
 ## Splitting the address
-The cache has to answer one question in about a nanosecond: "is this address here, and where?" Comparing with every entry would need too much hardware. So the address itself says where to look. The bits of the address are cut into three parts:
+The cache has to answer one question in about a nanosecond: "is this address here, and where?" Comparing with every entry would need too much hardware. So the address itself says where to look.
+
+Think of a post office with 100 shelves. Parcel 5,327 always lies on shelf 27, its last two digits, so the clerk looks at one shelf only. The rest of the number, 53, is on the label. It is needed, because parcel 8,127 also belongs on shelf 27.
+
+A cache does the same with bits. It cuts the address into three parts:
 
 ```fields
 Tag (which block is it):36, Set index (where to look):6, Offset (which byte):6
@@ -300,7 +336,9 @@ tag    = everything else = 0x7FFE3
 The cache reads all 12 entries of set 41 at once and compares 12 tags with `0x7FFE3` in parallel. A 4-byte read at offset 60 uses bytes 60 to 63 and just fits. An 8-byte read at this address would cross into the next line and need two lookups.
 
 ## Why index and offset are 12 bits together
-The addresses in a program are not the real places in the memory chips. The program uses **virtual** addresses, and the hardware translates each one into a **physical** address, in blocks of usually 4 KB called pages (see the lesson on virtual memory). The cache must check the physical address. But the translation changes only the number of the page, and not the position inside the page, the **page offset**. For 4 KB pages, that offset is exactly the lowest 12 bits. Offset and index of this L1 use the same 12 bits. So the cache can **start reading the set before the translation is ready**, and compare the tags when it arrives.
+The addresses in a program are not the real places in the memory chips. The program uses **virtual** addresses, and the hardware translates each one into a **physical** address, in blocks of usually 4 KB called pages (see the lesson on virtual memory). The cache must check the physical address. Does it have to wait for the translation?
+
+No. The translation changes only the number of the page, and not the position inside the page, the **page offset**. For 4 KB pages, that offset is exactly the lowest 12 bits. Offset and index of this L1 use the same 12 bits, so they are known at once. The cache can **start reading the set before the translation is ready**, and compare the tags when it arrives.
 
 This has a price. With 64 sets and 64-byte lines, one way holds 4 KB, and the L1 can only grow by adding ways: 8 ways give 32 KB, 12 ways give 48 KB. Apple uses 16 KB pages, and that is one reason why its L1 data cache can be 128 KB.
 
@@ -314,22 +352,24 @@ This has a price. With 64 sets and 64-byte lines, one way holds 4 KB, and the L1
 ```real
 Where: File formats, network packets and databases use the same idea at a larger scale. A database page of 8 KB is a "cache line" between disk and memory: fetching one row brings its neighbours.
 Problem: A session object had 30 fields, and the three that every request needs were spread over it. Each request touched three or four lines per session instead of one.
-Fix: Put the fields that are used together next to each other. In C++ order the members by use and check with `pahole`. In Java the JVM chooses the order, so split rarely used fields into a second object.
+Fix: Put the fields that are used together next to each other. In C++ order the members by use and check with `pahole`, a tool that prints the layout of a struct. In Java the JVM chooses the order, so split rarely used fields into a second object.
 Problem: A C program read 8-byte numbers directly from a packed network buffer at odd addresses. It worked on the laptops, was slower than expected, and the compiler was allowed to break it, because unaligned access through a normal pointer is undefined behaviour in C.
 Fix: Copy the bytes with `memcpy` into a normal variable. Compilers turn this into one load instruction. Design binary formats so that large fields start at multiples of their size.
 ```
 
 @@lesson Direct mapped, set associative, fully associative
-The index says in which set a line may live. The number of entries per set, the **ways**, decides how much freedom the cache has. This is the main design choice in every cache, and the source of a strange kind of slowness.
+Some bits of the address, the **index**, say in which **set** a line may live. A set is a small group of entries. The number of entries per set, the **ways**, decides how much freedom the cache has. This is the main design choice in every cache, and the source of a strange kind of slowness.
 
 ## The three types
+A cache has 8 entries. In how many of them may line number 12 be stored? In one (12 modulo 8 = entry 4), in the two entries of one set (12 modulo 4 = set 0), or in all eight? These are the three types:
+
 | Type | A line can go to | Compare on lookup | Good | Bad |
 |---|---|---|---|---|
 | **Direct mapped** (1 way) | Exactly one entry | 1 tag | Simple, fast, little power | Two hot lines with the same index push each other out again and again |
 | **Set associative** (N ways) | Any of N entries in one set | N tags | Good compromise | More comparisons, needs a replacement policy |
 | **Fully associative** | Any entry | All tags | No conflicts at all | Hardware cost grows with size, so only for very small structures |
 
-Where each is used: L1, L2 and L3 are set associative, usually with 8 to 16 ways. A first-level TLB with some dozens of entries can be fully associative. Direct mapped is rare in modern CPUs for data, but common as an idea in software: an array indexed with `hash(key) % size`, where a new key simply replaces the old one, is a direct mapped cache.
+Where each is used: L1, L2 and L3 are set associative, usually with 8 to 16 ways. A first-level TLB, a cache for address translations with some dozens of entries, can be fully associative. Direct mapped is rare in modern CPUs for data, but common as an idea in software: an array indexed with `hash(key) % size`, where a new key simply replaces the old one, is a direct mapped cache.
 
 The same 8 lines, arranged in three ways:
 
@@ -393,7 +433,7 @@ print(run(pairs, ways=2))   # (120, 128)
 With 1 way, not one of 128 accesses hits. Each array removes the line of the other. With 2 ways, 120 of 128 hit. The 8 misses are the 8 lines that must be loaded once.
 
 ## The critical stride on a real CPU
-The L1d of my laptop has 64 sets and 64-byte lines. So addresses that are 64 × 64 = **4,096 bytes** apart always have the same index. The set has 12 places. What happens if a program uses 16 such lines in turns? I compared it with 16 lines that are 4,160 bytes apart. They lie on the same number of memory pages, but in different sets.
+A **stride** is the distance between one access and the next. The L1d of my laptop has 64 sets and 64-byte lines. So addresses that are 64 × 64 = **4,096 bytes** apart always have the same index. The set has 12 places. What happens if a program uses 16 such lines in turns? I compared it with 16 lines that are 4,160 bytes apart. They lie on the same number of memory pages, but in different sets.
 
 ```bars
 8 lines, 4096 bytes apart: 1.6 ns
@@ -511,7 +551,7 @@ Independent lookups: 19 ns each
 Dependent lookups: 183 ns each
 ```
 
-(My test also mixed the key with a multiplication, in both versions.) The number of misses is the same. The time differs by a factor of nearly 10, because the independent version has nearly 10 misses on the way at once. A linked list, a tree and a chain of object references are the dependent case. An array of numbers is the independent case.
+(My test also mixed the key with a multiplication, in both versions.) In the second version, `s & 1` is the last bit of the sum so far. So the next address is unknown until the load before it has finished. The number of misses is the same. The time differs by a factor of nearly 10, because the independent version has nearly 10 misses on the way at once. A linked list, a tree and a chain of object references are the dependent case. An array of numbers is the independent case.
 
 ```timeline
 unit ns
@@ -521,6 +561,12 @@ Dependent 3: 200-300 miss
 Independent 1: 0-100 miss
 Independent 2: 5-105 miss
 Independent 3: 10-110 miss
+step 0 Both programs send their first load. The independent one already knows the next addresses.
+step 10 Three independent loads are now on the way together. The dependent program can only wait.
+step 100 The first data arrives. Only now does the dependent program know its second address.
+step 110 The independent program already has all three values.
+step 200 The dependent program sends its third load.
+step 300 It is finished. The same three misses took 300 ns instead of 110 ns.
 ```
 
 ## How you see misses in production
@@ -548,6 +594,8 @@ Fix: Collect the 500 IDs and send one batch request, or a few in parallel. Alway
 A write is harder than a read. After it, two copies of the data are different: the one in the cache and the one in memory. Each cache needs a rule for two questions. **When is memory updated? And what happens if the line is not in the cache?**
 
 ## Question 1: the line is in the cache (write hit)
+A counter is 5 in the cache and 5 in memory. Now the program writes 6. Does memory get the 6 at once, or later?
+
 | Policy | On a write hit | Good | Bad |
 |---|---|---|---|
 | **Write-through** | Change the line here **and** send the write to the next level at once | The level below is always correct, eviction is free | Every write uses bandwidth |
@@ -593,7 +641,27 @@ L1 -> L2, L3, DRAM: write back 64 bytes
 The core does not wait for the miss, because the store buffer hides it. So **a store miss is usually cheaper for the program than a load miss**. This is true until the store buffer is full. Then the core stops. Programs that write a lot of new memory run into this limit.
 
 ## What a dirty line does on its way down
-A dirty line moves down one level at a time: L1 to L2 when it is evicted from L1, L2 to L3 later, and L3 to DRAM at the end. In each step the dirty bit goes with it. Between the first write and the last write-back, **only the cache has the true value**. If the power fails, this value is lost, like everything in DRAM. That is why a database writes its log to disk and calls `fsync`, and does not rely on "it is in memory".
+A dirty line moves down one level at a time: L1 to L2 when it is evicted from L1, L2 to L3 later, and L3 to DRAM at the end. In each step the dirty bit goes with it.
+
+```graph
+node Core 0 0 cpu
+node L1 1 0
+node L2 and L3 1 1
+node DRAM 0 1 memory-stick
+Core -> L1
+L1 -> L2 and L3
+L2 and L3 -> DRAM
+start L1: counter 5
+start L2 and L3: counter 5
+start DRAM: counter 5
+step All copies are the same. The line in L1 is clean. | *L1
+step The core writes 6. Only L1 changes, and it marks the line as dirty. All levels below are out of date now. | Core -> L1: write 6 | L1: *counter 6, *dirty | L2 and L3: ~counter 5 | DRAM: ~counter 5
+step The program adds 1 another 999 times. No write leaves L1, so they all are fast. | Core -> L1: 999 more writes | L1: *counter 1005, dirty
+step L1 needs the place for another line. The dirty line moves down one level, and it is still dirty there. | L1 -> L2 and L3: counter 1005 | L1: other line | L2 and L3: *counter 1005, *dirty
+step Much later, L3 needs the place too. Only now is DRAM written: one transfer for 1,000 writes. | L2 and L3 -> DRAM: counter 1005 | L2 and L3: other line | DRAM: *counter 1005
+```
+
+Between the first write and the last write-back, **only the cache has the true value**. If the power fails, this value is lost, like everything in DRAM. That is why a database writes its log to disk and calls `fsync`, and does not rely on "it is in memory".
 
 ## Worked example: copying costs three times, not two
 A program copies an array of 1 GB to another place. How much memory traffic is that?
@@ -606,7 +674,7 @@ Write the target back: 1 GB
 
 The expected 2 GB are really 3 GB. The second one is pure waste, because every byte of the target will be overwritten. CPUs have two answers:
 
-- **Non-temporal stores** (`_mm_stream_si128` and relatives on x86) skip the cache. They collect 64 bytes in a **write-combining buffer** and send the full line to memory. The total is 2 GB. But the target is then not in the cache, so this is only good for large copies that are not read right away.
+- **Non-temporal stores** ("we will not need this again soon", `_mm_stream_si128` and relatives on x86) skip the cache. They collect 64 bytes in a **write-combining buffer** and send the full line to memory. The total is 2 GB. But the target is then not in the cache, so this is only good for large copies that are not read right away.
 - `memcpy` in the C library switches to such stores by itself when the block is large. Use it instead of your own loop.
 
 ## Reading and writing the same line again and again
@@ -635,12 +703,14 @@ Fix: Write only if the value changes in a useful way, for example once per secon
 @@lesson Miss types, replacement policies and prefetching
 "We have cache misses" is not a diagnosis. There are four kinds, and each needs a different fix.
 
+Think of the books on your desk. A book can be missing because you never fetched it, because the desk is too small, because two books must use the same place, or because a colleague took it to write in it. The table has the same four reasons.
+
 ## The four kinds of misses
 | Miss | Why it happens | Test question | What helps |
 |---|---|---|---|
-| **Compulsory** (cold) | First access to this line ever | Would it miss in an endless cache? Yes | Prefetching, fewer different lines |
+| **Compulsory** (cold) | First access to this line ever | Would it miss in an endless cache? Yes | Prefetching (loading early, see below), fewer different lines |
 | **Capacity** | The program uses more lines than the cache has | Would a fully associative cache of this size miss too? Yes | Smaller data, working in blocks, a larger cache |
-| **Conflict** | Too many lines in the same set, while others are free | Would a fully associative cache hit? Yes | Padding, other sizes, more ways |
+| **Conflict** | Too many lines in the same set, while others are free | Would a fully associative cache hit? Yes | Padding (unused bytes that move data to another set), other sizes, more ways |
 | **Coherence** | Another core wrote to the line, so our copy was invalidated | Would it hit with only one thread? Yes | Less sharing, one copy per thread |
 
 The first three are called the "three Cs". The fourth came with multi-core processors, and in server programs it is often the most expensive one.
@@ -673,14 +743,32 @@ Root: which pair is older?
     Way 3
 ```
 
-Access the ways 0, 1, 2, 3 in this order. At the end, the root points left (3 was used last, on the right), and the left bit points to 0 (1 was used later). The victim is way 0, the same as with real LRU. Now access way 0 once more: the root points right, and the right bit still points to 2. The victim is 2. Real LRU would remove 1. That is the "pseudo": not the oldest, but certainly not the newest.
+Access the ways 0, 1, 2, 3 in this order, and then way 0 once more:
+
+| Access | Root points to the | Left bit points to | Right bit points to | Victim now |
+|---|---|---|---|---|
+| 0 | right | 1 | not set | |
+| 1 | right | 0 | not set | |
+| 2 | left | 0 | 3 | |
+| 3 | left | 0 | 2 | **0**, the same as with real LRU |
+| 0 again | right | 1 | 2 | **2**, but real LRU would remove 1 |
+
+That is the "pseudo": not always the oldest, but certainly not the newest.
 
 ## When LRU is the worst choice
-A loop over 5 lines, in a set with 4 ways:
+A loop reads the lines 1, 2, 3, 4, 5 again and again, in a set with 4 ways. Each row shows the set after an access:
 
 ```cells
-Access: 1, 2, 3, 4, *5, *1, *2, *3
-LRU removes: -, -, -, -, 1, 2, 3, 4
+After 1, 2, 3, 4: 1, 2, 3, 4
+Access 5, LRU removes 1: *5, 2, 3, 4
+Access 1, LRU removes 2: 5, *1, 3, 4
+Access 2, LRU removes 3: 5, 1, *2, 4
+Access 3, LRU removes 4: 5, 1, 2, *3
+step The first four lines fill the set. All of them had to be loaded.
+step Line 5 needs a place. Line 1 was not used for the longest time, so it must leave.
+step The loop starts again with line 1, which was removed a moment ago: a miss. Now line 2 must leave.
+step The next access is line 2. It was removed one step ago, so this is a miss again.
+step And so on, for ever. The loop needs only one place more than the set has, and nothing ever hits.
 ```
 
 LRU always removes exactly the line that is needed next. The hit rate is **0%**. A simulation of random replacement on the same loop gives about 60%. The same thing happens in Redis or in a database buffer pool when one large scan runs through an LRU cache. The notes on caching show this with the interactive on eviction.
@@ -768,7 +856,7 @@ Coherence is about **one address**. The order in which writes to **different** a
 | Method | How | Good for |
 |---|---|---|
 | **Snooping** | Each request goes to all caches. Each cache listens ("snoops") and answers if it has the line | Few cores. The traffic grows with every core |
-| **Directory** | A table remembers for each line which cores have it. Only those get a message | Many cores and several sockets. Needs memory for the table and an extra step |
+| **Directory** | A table remembers for each line which cores have it. Only those get a message | Many cores and several sockets (processor chips in one server). Needs memory for the table and an extra step |
 
 Real server chips mix both, for example a directory in the L3 ("snoop filter") on each chip, and messages between sockets.
 
@@ -791,7 +879,7 @@ MESI adds **E, Exclusive**: I have a clean copy and **nobody else has one**. Fro
 | **S** | Perhaps | Yes | Yes | Only after the others have dropped it |
 | **I** | Perhaps | Does not matter | No, a miss | No, a miss |
 
-All transitions, from the view of one cache:
+All transitions, from the view of one cache. Read it like this: my state is E and I write. That is a hit, the state becomes M, and no message is sent.
 
 | My state | I read | I write | Another core reads | Another core writes |
 |---|---|---|---|---|
@@ -939,26 +1027,12 @@ Both languages lose a factor of about 3.4. (Laptop with a 12th generation Intel 
 | Java | `LongAdder`, or space in arrays. `@Contended` exists, but outside the JDK it needs the option `-XX:-RestrictContended`. The JVM can reorder fields, so hand-made padding fields are fragile |
 | Python | With the normal build, the global interpreter lock lets only one thread run Python code, so you will not see it. It can appear between processes that share memory, in numpy code with threads, and in the free-threaded build |
 
-**How to find it.** The sign is a program that gets slower with more threads, with low IPC and no lock in the profile. On Linux, `perf c2c record` and `perf c2c report` list the lines that move between cores, with the offset inside the line and the code that touches them.
+**How to find it.** The sign is a program that gets slower with more threads, with no lock in the profile and low IPC (few finished instructions per cycle, because the cores wait). On Linux, `perf c2c record` and `perf c2c report` list the lines that move between cores, with the offset inside the line and the code that touches them.
 
 Do not pad everything. Padding makes data larger and causes other misses. Pad only what is **written often by different threads**.
 
 ## The store buffer: your write is not visible yet
-A write that needs ownership of a line can take 100 ns. The core does not want to wait. So a store goes into the **store buffer** first, and the core continues. The core itself sees its own write at once, through store forwarding. **The other cores do not see it** until it leaves the buffer.
-
-```graph
-node Core 0 0 0
-node Store buffer 0 1 0 queue
-node L1 of core 0 2 0
-node Core 1 0 1
-node Store buffer 1 1 1 queue
-node L1 of core 1 2 1
-Core 0 -> Store buffer 0: write
-Store buffer 0 -> L1 of core 0: later
-Core 1 -> Store buffer 1: write
-Store buffer 1 -> L1 of core 1: later
-L1 of core 0 --> L1 of core 1: coherent
-```
+A write that needs ownership of a line can take 100 ns. The core does not want to wait. So a store goes into the **store buffer** first, and the core continues. The core itself sees its own write at once, through store forwarding. **The other cores do not see it** until it leaves the buffer and reaches the L1 cache.
 
 The caches are coherent. The store buffers are private. That is the hole.
 
@@ -970,14 +1044,32 @@ Thread 1: X = 1, then r1 = Y
 Thread 2: Y = 1, then r2 = X
 ```
 
-Common sense says that at least one thread must see the other's 1. But this order is possible:
+Common sense says that at least one thread must see the other's 1. But this order is possible (the two L1 caches are drawn as one box, because they are coherent):
 
-```timeline
-Core 0: 0-2 X = 1 into its buffer; 2-4 reads Y = 0; 6-8 X reaches the cache
-Core 1: 0-2 Y = 1 into its buffer; 2-4 reads X = 0; 6-8 Y reaches the cache
+```graph
+node Core 0 0 0 cpu
+node Store buffer 0 0 1 queue
+node Caches 1 1 store
+node Store buffer 1 2 1 queue
+node Core 1 2 0 cpu
+Core 0 -> Store buffer 0
+Store buffer 0 -> Caches
+Core 0 -> Caches
+Core 1 -> Store buffer 1
+Store buffer 1 -> Caches
+Core 1 -> Caches
+start Caches: X = 0, Y = 0
+step Core 0 writes X = 1. The write goes into its private buffer, and the core continues at once. | Core 0 -> Store buffer 0: X = 1 | Store buffer 0: *X = 1
+step Core 1 does the same with Y. The caches know nothing about both writes yet. | Core 1 -> Store buffer 1: Y = 1 | Store buffer 1: *Y = 1
+step Core 0 reads Y. It looks into its own buffer and into the caches, and finds 0. | Caches -> Core 0: Y = 0 | Core 0: !r1 = 0
+step Core 1 reads X and finds 0 as well. Each core missed the write of the other one. | Caches -> Core 1: X = 0 | Core 1: !r2 = 0
+step Now the writes reach the caches. That is too late. | Store buffer 0 -> Caches: X = 1 | Store buffer 1 -> Caches: Y = 1 | Store buffer 0: - | Store buffer 1: - | Caches: *X = 1, *Y = 1
+step Again from the start, now with a full barrier between the write and the read. Both writes are in the buffers. | Core 0: - | Core 1: - | Caches: X = 0, Y = 0 | Store buffer 0: X = 1 | Store buffer 1: Y = 1
+step The barrier says: first empty your buffer, then read. So both writes reach the caches. | Store buffer 0 -> Caches: X = 1 | Store buffer 1 -> Caches: Y = 1 | Store buffer 0: - | Store buffer 1: - | Caches: *X = 1, *Y = 1
+step Only now do the cores read. In this run both see 1. With the barriers, at least one always does. | Caches -> Core 0: Y = 1 | Caches -> Core 1: X = 1 | Core 0: r1 = 1 | Core 1: r2 = 1
 ```
 
-Both read 0. I ran this 300,000 times on my laptop, with relaxed atomics in C++. **146 runs ended with both at 0.** With a full memory barrier between the write and the read, it was 0 of 300,000. The number changes with every run and every machine. That is what makes such bugs so hard: a test may never show them.
+I ran this 300,000 times on my laptop, with relaxed atomics in C++ (atomic variables that promise nothing about the order). **146 runs ended with both at 0.** With a full memory barrier between the write and the read, it was 0 of 300,000. The number changes with every run and every machine. That is what makes such bugs so hard: a test may never show them.
 
 This is no exotic example. "I raise my flag, then I check yours" is the core of many hand-written locks.
 
@@ -1025,7 +1117,7 @@ Story: Netflix moved a Java service from 16 to 48 vCPUs and expected three times
 The last lessons explained reads, writes and coherence one by one. Here is everything together: one line of 64 bytes, called X, from the first access until it leaves the cache. After that: why it has 64 bytes, what happens when an access crosses its border, and how a program can control it.
 
 ## One line, step by step
-Core 0 and core 1 have their own L1 and L2 and share L3. The protocol is MESI. X holds a counter with the value 5.
+Core 0 and core 1 have their own L1 and L2 and share L3. The protocol is MESI, with the states M (changed here), E (the only clean copy), S (shared, clean) and I (invalid). X holds a counter with the value 5.
 
 ```seq
 Core 0 -> DRAM: 1. read X, a miss in L1, L2 and L3
@@ -1144,7 +1236,7 @@ Line 2: *byte 0, *1, *2, *3, byte 4, byte 5, ...
 
 Such a half-old, half-new value is called a **torn read**. (In C and C++, two threads that use a plain variable like this are a data race and undefined behaviour anyway, so use atomics. My test used `volatile` only to show what the hardware does.)
 
-**Split locks.** An atomic instruction such as `lock add` works across a border too, but at a terrible price: the core cannot simply own one line, so it locks the bus for the whole machine. The Linux documentation speaks of thousands of cycles. On my Windows laptop, the program saw about 26,000 ns for each one, against 7 to 10 ns inside a line. That is far more than the bus lock alone, so it probably includes a trap into the operating system. Because one program can slow down all others in this way, Linux acts on CPUs that can detect it. The option `split_lock_detect` has the default `warn`: a message in the kernel log, plus an artificial delay for the program. With `fatal`, the program gets the signal SIGBUS.
+**Split locks.** An atomic instruction such as `lock add` works across a border too, but at a terrible price: the core cannot simply own one line, so it locks the bus for the whole machine. During this time no other core can reach the memory. The Linux documentation speaks of thousands of cycles. On my Windows laptop, the program saw about 26,000 ns for each one, against 7 to 10 ns inside a line. That is far more than the bus lock alone, so it probably includes a trap into the operating system. Because one program can slow down all others in this way, Linux acts on CPUs that can detect it. The option `split_lock_detect` has the default `warn`: a message in the kernel log, plus an artificial delay for the program. With `fatal`, the program gets the signal SIGBUS.
 
 **You rarely meet this by accident**, because languages align their data:
 
@@ -1234,7 +1326,7 @@ Physical frame number:28, The same offset:12
 The unit that does this is the **memory management unit** (MMU), a part of each core. The mapping is stored in the **page table**, in normal memory, one per process. The register `CR3` on x86 holds the address of the table of the running process.
 
 ## Why the page table is a tree
-A flat table for 48-bit addresses would need 2 to the power of 36 entries × 8 bytes = 512 GB per process. Most of it would be empty. So it is a tree with 4 levels, and only the used branches exist. Each node is one 4 KB page with 512 entries of 8 bytes. Choosing one of 512 needs 9 bits:
+Of the 64 bits of an address, 48 are used, and 12 of these are the offset. The other 36 bits are the page number. So a flat table would need 2 to the power of 36 entries × 8 bytes = 512 GB per process. Most of it would be empty. So it is a tree with 4 levels, and only the used branches exist. Each node is one 4 KB page with 512 entries of 8 bytes. Choosing one of 512 needs 9 bits:
 
 ```fields
 Unused:16, Level 4:9, Level 3:9, Level 2:9, Level 1:9, Offset:12
@@ -1269,7 +1361,7 @@ The **translation lookaside buffer** stores recent translations: page number in,
 | L1 data TLB | 96 | 384 KB | (own, smaller part) |
 | L2 TLB | 2,048 | **8 MB** | **4 GB** |
 
-The amount of memory that the TLB covers is called **TLB reach**. It is surprisingly small. The L3 cache of a server may hold 64 MB, but the TLB covers only 8 MB. So data can be in the cache while its translation is not.
+The amount of memory that the TLB covers is called **TLB reach**. It is the number of entries times the page size, here 2,048 × 4 KB = 8 MB. That is surprisingly small. The L3 cache of a server may hold 64 MB, but the TLB covers only 8 MB. So data can be in the cache while its translation is not.
 
 ## All paths, step by step
 ```seq
@@ -1301,7 +1393,7 @@ In the measurement in the lesson on the memory hierarchy, random loads took 128 
 **Access pattern matters twice.** Reading 1 MB in order uses 256 translations, one for every 64 lines. Reading 16,384 values from 16,384 different pages uses 16,384 translations, for the same number of cache lines.
 
 ## In a virtual machine it is worse
-Inside a VM, the guest has its own page table, and its "physical" addresses must be translated again by the table of the host. Each step of the guest walk needs a walk in the host table. In the worst case, 4 levels and 4 levels give 24 memory reads. Cloud servers are VMs, so a TLB miss there costs more than on your own computer. Large pages on both sides reduce this.
+Inside a VM, the guest has its own page table, and its "physical" addresses must be translated again by the table of the host. Each step of the guest walk needs a walk in the host table. In the worst case, 4 levels and 4 levels give 24 memory reads: the guest walk uses 5 guest addresses (4 tables and the data itself), each needs 4 reads in the host table, and the 4 guest tables must be read too. 5 × 4 + 4 = 24. Cloud servers are VMs, so a TLB miss there costs more than on your own computer. Large pages on both sides reduce this.
 
 ## Two processes, one TLB
 Two processes can use the same virtual address for different frames. When the kernel changes the process, old entries would be wrong. The old solution was to delete the whole TLB at each switch. Modern CPUs store a small process number with each entry (**PCID** on x86, **ASID** on ARM), so the entries of several processes can stay. Threads of one process share the page table, so switching between them does not touch the TLB.
@@ -1321,7 +1413,7 @@ Fix: Huge pages again, because one entry then covers 2 MB instead of 4 KB. In ad
 ```
 
 @@lesson Page faults, copy-on-write, huge pages and context switches
-The TLB and the page walker are hardware. When they find no valid entry, the kernel must act. These events take microseconds or milliseconds, so they are visible in your latency graphs.
+The TLB and the page walker, which reads the page table, are hardware. When they find no valid entry for an address, the CPU stops the program and calls the kernel. This is a **page fault**. These events take microseconds or milliseconds, so they are visible in your latency graphs.
 
 ## A page fault, step by step
 ```seq
@@ -1361,24 +1453,35 @@ Second pass, no faults: 2 ms
 Two results in practice:
 
 - **The first requests after a start are slow.** Java can touch the whole heap at startup with `-XX:+AlwaysPreTouch`, so the faults happen before traffic arrives.
-- **Overcommit.** The kernel may promise more memory than it has. If all processes use their promise, the OOM killer must end one of them.
+- **Overcommit.** The kernel may promise more memory than it has. If all processes use their promise, the memory runs out, and a part of the kernel, the OOM killer, must end one of them.
 
 ## Copy-on-write
-`fork()` creates a copy of a process. Copying 20 GB would take seconds. So the kernel copies only the page table, and marks all pages as read-only in both processes. Both use the same frames.
-
-```graph
-node Parent 0 0
-node Frame 1 1 0 store
-node Child 2 0
-node Frame 1 copy 0 1 store
-Parent -> Frame 1: reads
-Child -> Frame 1: reads
-Parent -> Frame 1 copy: after a write
-```
+`fork()` creates a copy of a process. Copying 20 GB would take seconds. So the kernel copies only the page table, and marks all pages as read-only in both processes. Both use the same **frames**, the 4 KB blocks of real memory.
 
 The first write by either process causes a fault. The kernel copies this one page, and the writer continues with its own copy.
 
-Redis uses this to save its data to disk: the child writes a snapshot of the moment of the fork, while the parent keeps serving. The price has two parts:
+Redis uses this to save its data to disk: the child writes a snapshot of the moment of the fork, while the parent keeps serving. Here with only two pages, one holds `x` and one holds `y`:
+
+```graph
+node Parent 0 0 server
+node Child 0 1 copy
+node RAM 1 0.5 memory-stick
+node Disk 1 1.5 hard-drive
+Parent -> Child
+Parent -> RAM
+Child -> RAM
+Child -> Disk
+start Parent: x in frame 1, y in frame 2
+start RAM: 1: x = 5, 2: y = 8
+step Redis holds two pages. Its page table says in which frame of the RAM each page lies. | *Parent
+step fork() copies only the page table. Both processes now point to the same two frames, read-only. | Parent -> Child: page table | Child: x in frame 1, y in frame 2
+step The child starts to save. It reads y and writes it to the disk. | RAM -> Child: y = 8 | Child -> Disk: y = 8 | Disk: *y = 8
+step Meanwhile a client sets x to 6. The parent may not write to the shared frame: a page fault. | Parent -x RAM: x = 6
+step The kernel copies this one page into a new frame. The parent writes there. | Parent -> RAM: x = 6 | RAM: 1: x = 5, 2: y = 8, *3: x = 6 | Parent: *x in frame 3, y in frame 2
+step The child still reads the old x. So the file shows the data exactly as it was at the fork. | RAM -> Child: x = 5 | Child -> Disk: x = 5 | Disk: y = 8, *x = 5
+```
+
+The price has two parts:
 
 1. **The page table must be copied during the fork.** The Redis documentation calculates it: 24 GB / 4 KB × 8 bytes = 48 MB of page table. Redis cannot answer during that time.
 2. **Every changed page is copied.** If clients write to all pages during the snapshot, memory use doubles. That is why a Redis server with persistence needs free RAM.
@@ -1475,19 +1578,25 @@ When one thread waits for DRAM, the ALUs of the core have nothing to do. With SM
 In the cloud, one vCPU is one **hardware thread** on most Intel instance types: an AWS `m5.xlarge` has 4 vCPUs, which are 2 cores with 2 threads each. On AWS Graviton and on some newer AMD types such as `m7a`, one vCPU is a full core. So "8 vCPUs" of one type can do clearly more work than "8 vCPUs" of another.
 
 ## NUMA: memory has a distance
-In a server with two sockets, each socket has its own memory. A core can use all of it, but the way to the other socket is longer. This is **non-uniform memory access**.
+In a server with two sockets, each socket has its own memory. A core can use all of it, but the way to the other socket is longer. This is **non-uniform memory access**. A socket together with its memory is usually one **node**.
+
+So it matters in which memory a page lies. Linux normally uses **first touch**: a frame comes from the node of the core that writes to the page first. This has a well-known trap. One thread initialises a large array, so all of it lands on node 0. Then 32 threads on both sockets work with it. Half of them have only remote memory, and all of them use the memory channels of node 0.
 
 ```graph
-node Cores of socket 0 0 0
+node Socket 0 0 0 cpu
 node Memory 0 0 1 store
-node Cores of socket 1 1 0
+node Socket 1 1 0 cpu
 node Memory 1 1 1 store
-Cores of socket 0 -> Memory 0: 100 ns
-Cores of socket 1 -> Memory 1: 100 ns
-Cores of socket 0 -> Cores of socket 1: link, +50 to 100 ns
+Socket 0 -> Memory 0
+Socket 1 -> Memory 1
+Socket 0 -> Socket 1
+step A core reads from the memory of its own socket. This takes about 100 ns. | Memory 0 -> Socket 0: 100 ns
+step A core of socket 1 needs data from memory 0. The way over the link adds 50 to 100 ns. | Memory 0 -> Socket 0: 100 ns | Socket 0 -> Socket 1: +50 to 100 ns
+step Now the trap. One thread on socket 0 fills a large array, so every page lands in memory 0. | Socket 0 -> Memory 0: first write | Memory 0: *page 1, *page 2, *page 3, *page 4
+step Threads on both sockets use the array. Half of them need the link, and memory 1 has nothing to do. | Memory 0 -> Socket 0: pages 1 and 2 | Socket 0 -> Socket 1: pages 3 and 4 | ~Memory 1
+step The fix, from the start again: each thread fills the part that it will use later. | Socket 0 -> Memory 0: first write | Socket 1 -> Memory 1: first write | Memory 0: page 1, page 2 | +Memory 1 | Memory 1: *page 3, *page 4
+step Now all threads find their pages in their own memory, and both memories share the work. | Memory 0 -> Socket 0: 100 ns | Memory 1 -> Socket 1: 100 ns
 ```
-
-Linux normally uses **first touch**: a frame comes from the node of the core that writes to the page first. This has a well-known trap. One thread initialises a large array, so all of it lands on node 0. Then 32 threads on both sockets work with it. Half of them have only remote memory, and all of them use the memory channels of node 0.
 
 | Strategy | How | When |
 |---|---|---|
@@ -1498,7 +1607,7 @@ Linux normally uses **first touch**: a frame comes from the node of the core tha
 Check with `numactl --hardware` and `numastat -p PID`. The JVM can allocate new objects locally with `-XX:+UseNUMA`. Python and most application code cannot control placement, so the answer there is one process per node. On cloud instances up to a medium size, everything is usually on one node, and you can ignore NUMA.
 
 ## Containers: CPU limits are time slices
-A container is a normal process with a cgroup. A CPU limit does not give it "two cores". It gives it **time**. The file `cpu.max` has two numbers, for example `200000 100000`: 200 ms of CPU time in each period of 100 ms. This is what a limit of 2 CPUs in Kubernetes becomes.
+A container is a normal process with a cgroup, a kernel group that limits its members. A CPU limit does not give it "two cores". It gives it **time**. The file `cpu.max` has two numbers, for example `200000 100000`: 200 ms of CPU time in each period of 100 ms. This is what a limit of 2 CPUs in Kubernetes becomes.
 
 **Worked example.** Limit 2 CPUs, on a host with many free cores. A request is split over 8 threads, and each needs 40 ms of CPU time, together 320 ms.
 
@@ -1511,6 +1620,11 @@ A container is a normal process with a cgroup. A CPU limit does not give it "two
 unit ms
 Without a limit: 0-40 8 threads run
 Limit 2 CPUs: 0-25 8 threads run; 25-100! throttled; 100-115 rest
+step 0 Eight threads start. With the limit, they may use 200 ms of CPU time together in this period.
+step 25 8 threads x 25 ms = 200 ms. The budget is empty, so all eight must stop, although cores are free.
+step 40 Without a limit, the work is finished now.
+step 100 A new period begins, with a new budget of 200 ms. The threads go on.
+step 115 The last 120 ms of work took 8 threads 15 ms. The answer is ready after 115 ms instead of 40 ms.
 ```
 
 If this container gets one such request every second, it uses 0.32 CPUs on average. The dashboard shows 16% of its limit, and the latency is still nearly three times higher. **Average CPU use cannot show throttling.** Look at `cpu.stat`: `nr_periods`, `nr_throttled` and `throttled_usec`. In Kubernetes the metric is `container_cpu_cfs_throttled_periods_total`.
@@ -1654,7 +1768,7 @@ For 4,000 × 4,000 doubles, the plain version took about 140 ms, and the blocked
 You know this idea from databases. A join that does not fit into memory is split into partitions that do. An external sort works in memory-sized runs. It is always "bring in a piece that fits, finish everything on it, then go on".
 
 ## Array of structs or struct of arrays
-A game or a pricing service has 4 million items, and each has 9 fields, 64 bytes together. One calculation needs only field `x`.
+A game or a pricing service has 4 million items, and each has 9 fields, 64 bytes together. One calculation needs only field `x`. There are two ways to store the items: item after item (an **array of structs**, AoS), or field after field (a **struct of arrays**, SoA). This is what one cache line then contains:
 
 ```cells
 AoS, one line: *x, y, z, vx, vy, vz, mass, id and kind
@@ -1834,7 +1948,7 @@ And note `sum(flat)` in Python: flat data alone is not enough. As long as the in
 The Java garbage collector often helps: when it copies living objects, it puts them next to each other. CPython never moves objects. C++ never moves them either, but you can choose to store them **by value**: `vector<Item>` and not `vector<Item*>`.
 
 ## Hash tables: the same question again
-A lookup in a hash table is O(1). But how many misses is it?
+A lookup in a hash table is O(1). But how many misses is it? That depends on what happens when two keys belong to the same slot, a **collision**. With **chaining**, each slot points to a list of nodes. With **open addressing**, all entries stand in one flat array, and the second key goes into a slot nearby.
 
 ```flow
 Chaining (Java HashMap, C++ unordered_map) > bucket array: miss > node: miss > key object: miss > value object: miss
@@ -1908,7 +2022,7 @@ Here is a **made-up example** of the result, with the calculation you should do:
 ```
 
 1. IPC = 12 / 30 = **0.4**. This is low. The core is mostly waiting.
-2. For what? 60 million loads went to DRAM. If each cost the full 300 cycles, that would be 18 billion cycles: 60% of the total. Some of them overlap, so the real share is lower, but DRAM is clearly the main suspect.
+2. For what? LLC means last-level cache, here L3. So 60 million loads missed L3 and went to DRAM. If each cost the full 300 cycles, that would be 18 billion cycles: 60% of the total. Some of them overlap, so the real share is lower, but DRAM is clearly the main suspect.
 3. Next question: which line of code? `perf record -e LLC-load-misses` and then `perf report`.
 
 ## What the counters mean
@@ -1919,7 +2033,7 @@ Here is a **made-up example** of the result, with the calculation you should do:
 | **MPKI**: misses per 1,000 instructions | How heavy is the memory use, independent of the run time? | L3 over 5 to 10: bound by memory |
 | **dTLB-load-misses** and page walk cycles | Do I need huge pages? | Over 5% of the cycles in walks: try them |
 | **context-switches**, **page-faults** | Is the kernel in the way? | Compare with a good time |
-| **HITM** in `perf c2c` | Do cores fight for a line? | Look at the top lines in the list |
+| **HITM** in `perf c2c`: loads that found a line changed by another core | Do cores fight for a line? | Look at the top lines in the list |
 
 `perf stat` prints `cache-misses` as a percentage of `cache-references`. On Intel this usually means "last-level cache", not L1. A rate of 50% can be harmless if there are few references. So use misses per 1,000 instructions, and not the rate alone.
 
@@ -1957,6 +2071,8 @@ In current versions, the cache simulation is switched off unless you ask for it 
 | Works in the cloud | Often limited: many VMs hide the counters | Yes |
 
 ## The way from alert to line
+A **flame graph** is a picture of a CPU profile. The wider a function is drawn, the more CPU time was spent in it.
+
 ```flow
 Latency alert > CPU busy or waiting? (top, pidstat) > IPC low? (perf stat) > Which function? (perf record, flame graph) > Which data? (perf mem, perf c2c) > Change one thing > Measure again
 ```
@@ -2036,7 +2152,28 @@ if (index < length) {
 }
 ```
 
-The code is correct. The result with a bad index is never visible in a register. But the line of `other` that was loaded depends on the forbidden value. The program follows all rules, and the hardware leaks anyway. That is why normal code review does not find it.
+The code is correct. The result with a bad index is never visible in a register. But the line of `other` that was loaded depends on the forbidden value. The `* 64` gives each possible value its own line of 64 bytes.
+
+```graph
+node Attacker 0 0 user
+node CPU core 1 0 cpu
+node Cache 0 1 zap
+node Memory 1 1 memory-stick
+Attacker -> CPU core
+CPU core -> Memory
+Memory -> Cache
+CPU core -> Cache
+Attacker -> Cache
+start Memory: table, other, secret: 5
+step The attacker calls this code with an index that is too large. | Attacker -> CPU core: bad index
+step The check is slow, because it waits for the length. So the core guesses "index is fine" and goes on. | CPU core: guess: fine
+step It reads behind the end of the table. There lies the secret. | Memory -> CPU core: 5 | CPU core: guess: fine, !value 5
+step The next instruction loads line 5 of "other", because the value is 5. | CPU core -> Memory: need line 5 | Memory -> Cache: line 5 | Cache: *line 5
+step The check is done: the guess was wrong. The core forgets the value, but the line stays in the cache. | CPU core: - | *Cache
+step The attacker reads all lines and takes the time. Only line 5 is fast, so the secret is 5. | Cache -> Attacker: line 5 in 2 ns | Attacker: !secret is 5
+```
+
+The program follows all rules, and the hardware leaks anyway. That is why normal code review does not find it.
 
 ## The defences and their price
 | Defence | What it does | Cost |
@@ -2125,7 +2262,7 @@ Reading and answering one GET: 0-4 receive: kernel, TCP, read(); 4-5 the command
 The times are rough. The command itself, a hash table lookup in RAM, is some cache misses: about 10 × 100 ns = 1 µs or less. The rest is network code in the kernel. From this follow the well-known facts:
 
 - **One thread is enough**, because the calculation is not the bottleneck. And one thread needs no locks, and no cache line jumps between cores.
-- **Roughly 100,000 to 200,000 commands per second** per node without pipelining, limited by system calls and network. Examples in the Redis documentation show 180,000 `SET` per second, and about 1.5 million with 16 commands per pipeline (on different computers). The commands did not become cheaper. The system calls were shared.
+- **Roughly 100,000 to 200,000 commands per second** per node without pipelining (sending several commands at once, without waiting for each answer), limited by system calls and network. Examples in the Redis documentation show 180,000 `SET` per second, and about 1.5 million with 16 commands per pipeline (on different computers). The commands did not become cheaper. The system calls were shared.
 - **One slow command blocks everybody.** `KEYS *` on 10 million keys walks through memory with a miss at nearly every step: up to 10 million × 100 ns = 1 second in which nobody else is served.
 - The documentation recommends **fast cores with large caches, not many cores**. For more throughput you run several instances. Since version 6, extra threads can do the network part.
 

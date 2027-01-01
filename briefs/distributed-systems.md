@@ -174,7 +174,7 @@ Remember:
 - A rate limit does not stop overload. Many polite callers together can still be too much.
 Quiz: 39
 @@ 15 | Overload and resilience: retries, breakers, shedding, cells
-Simple: When a service is too slow, its callers give up and try again. That makes even more work, so it gets slower still. This circle can go on after the first problem has gone. To break it, limit the retries and drop work that nobody waits for any more.
+Simple: When a service is too slow, its callers give up and try again. That makes even more work, so it gets slower still. This circle can go on after the first problem has gone. To break it, limit the retries, drop old work, and use a breaker: it stops calls to a failing service for a while.
 Like: The call-back list of a help line
 - cloud > phone-call!=many | After a storm, far more people than usual ask to be called back. | A short spike of requests
 - list-ordered!=old | The clerk calls in order, but the first ones gave up and signed up again. | The server works on expired requests while clients retry

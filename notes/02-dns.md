@@ -1,7 +1,7 @@
 # DNS
 > How names become addresses, record types, caching, and using DNS for routing and failover.
 @@lesson How a DNS lookup works
-DNS is a distributed, cached, hierarchical database. No single server knows every name. Each level knows who to ask next.
+People remember names, but computers connect to numbers, the IP addresses. DNS finds the address for a name. It is a distributed, cached, hierarchical database. No single server knows every name. Each level knows who to ask next.
 
 ```seq
 Browser -> Resolver: A record for www.example.com?
@@ -16,7 +16,10 @@ Resolver --> Browser: 203.0.113.10
 
 - The **stub resolver** is the small client in your operating system.
 - The **recursive resolver** (your ISP, 8.8.8.8, 1.1.1.1) does the legwork and caches answers.
+- The **TLD servers** know the name servers of all domains under one ending, such as `.com`.
 - The **authoritative server** holds the real records for a zone. A **zone** is the part of the names that one owner manages, for example `example.com` and the names below it.
+
+`TTL 300` in the picture means that the answer may be kept for 300 seconds.
 
 Names form a tree. You read a name from right to left, and each level can hand the next level to other servers.
 
@@ -29,7 +32,7 @@ Names form a tree. You read a name from right to left, and each level can hand t
   org | managed by the .org registry
 ```
 
-There are 13 root server **names** (`a` to `m.root-servers.net`), but about 2,000 machines behind them, spread over the world with anycast (many machines share one address, and the network brings you to a near one). A resolver has their addresses built in. That is how it can start without DNS. It also caches the referral to `.com` for two days, so it rarely asks the root at all.
+There are 13 root server **names** (`a` to `m.root-servers.net`), but about 2,000 machines behind them, spread over the world with anycast (many machines share one address, and the network brings you to a near one). A resolver has their addresses built in. That is how it can start without DNS. It also keeps the answer "ask the `.com` servers" for two days, so it rarely asks the root at all. Such an answer is called a **referral**.
 
 The query from the client is **recursive** ("give me the final answer"). The queries the resolver makes are **iterative** ("give me the answer or a referral").
 
@@ -49,7 +52,7 @@ The first box that has an answer stops the search. This is why most lookups neve
 > Follow-up: *does the root server see the full name?* In the classic design, yes. Many modern resolvers use **QNAME minimisation**: they ask the root only about `com`, and the `.com` servers only about `example.com`. Each server learns no more than it needs.
 
 ## Transport
-Classic DNS uses **port 53**, mostly over UDP. TCP on the same port is used when the reply is too large (the truncated flag is set) and for zone transfers. DNS over TLS uses port 853 and DNS over HTTPS uses 443, both to stop eavesdropping.
+Classic DNS uses **port 53**, mostly over UDP. TCP on the same port is used when the reply is too large (the server marks it as cut off with the truncated flag) and for zone transfers, which copy a whole zone to another server. DNS over TLS uses port 853 and DNS over HTTPS uses 443, both to stop eavesdropping.
 
 ```real
 Where: Opening a news site on a phone. One page can need names for the site, its images, its fonts and its adverts, so a phone may do twenty lookups before the page is complete. Almost all are answered from a cache nearby.
@@ -59,6 +62,8 @@ Story: On 4 October 2023, Cloudflare's 1.1.1.1 resolver returned errors for up t
 ```
 
 @@lesson Record types you must know
+A **record** is one fact about a name. Its **type** says what kind of fact: `A` is an IPv4 address. Whoever asks must name the type too.
+
 | Record | Purpose | Example |
 |---|---|---|
 | A | Name to IPv4 | `api -> 203.0.113.10` |
@@ -90,7 +95,7 @@ mail -> 203.0.113.25: A
 CNAME and MX point to **names**. Only A and AAAA give an address. So a client that receives a CNAME or an MX record still needs an address record.
 
 ## CNAME rules
-- A name with a CNAME cannot have other ordinary records alongside it.
+- A name with a CNAME cannot have other ordinary records alongside it. The CNAME says "for everything about this name, look over there".
 - The zone apex (`example.com`) must have SOA and NS records, so it **cannot be a CNAME**. Providers offer ALIAS or ANAME records, and Route 53 has alias records, which answer with an A record instead.
 - A CNAME costs an extra lookup when the target is not cached.
 
@@ -104,7 +109,7 @@ Fix: Join both services into one `TXT` record that starts with `v=spf1` and has 
 ```
 
 @@lesson TTL, caching and safe migrations
-The **TTL** says how many seconds a resolver may cache a record.
+The **TTL** (time to live) says how many seconds a resolver may cache a record. Example: a resolver asks at 12:00 and gets an address with a TTL of 300. Until 12:05 it gives this copy to everybody who asks, even if you change the record at 12:01. After that it asks again.
 
 | | Low TTL (60 s) | High TTL (24 h) |
 |---|---|---|
@@ -129,12 +134,18 @@ Your zone: 0-2 1d; 2-28 old IP, TTL 60; 28-40 new IP
 Slowest cache: 0-26 old IP, long TTL; 26-28 60; 28-40 new IP
 Old server: 0-36 keep it running
 New server: 20-40 ready and tested
+step 0 The record says: keep me for one day. Every cache that asks now follows this.
+step 2 You lower the TTL to 60 seconds. But one cache asked a moment earlier, and it may keep its copy until hour 26.
+step 20 The new server is ready. You test it directly, without DNS. Users do not see it yet.
+step 26 The last long copy ends. From now on, no cache keeps an answer for more than 60 seconds.
+step 28 Now you change the record. One minute later, the caches have the new IP.
+step 36 The last clients that ignore the TTL are gone, and the old server is quiet. Only now you stop it.
 ```
 
 The slowest cache stored the record just before hour 2, so it keeps the long TTL until hour 26. If you change the record at hour 10, this cache would send users to the old IP for 16 more hours.
 
 ## Negative caching
-"This name does not exist" (`NXDOMAIN`) is cached too, for a time taken from the SOA record. If you look up a new name before creating it, you may keep seeing the failure for a while.
+"This name does not exist" (`NXDOMAIN`) is cached too, for a time taken from the SOA record, which holds the basic data of the zone. If you look up a new name before creating it, you may keep seeing the failure for a while.
 
 ```timeline
 unit s
@@ -158,7 +169,9 @@ Fix: Limit the life of pooled connections to a few minutes, and set the DNS cach
 
 @@lesson DNS for scaling, service discovery and security
 ## Traffic routing
-- **Round robin**: return several A records. Simple, but DNS does not know if a server is down unless health checks are added.
+DNS can give different answers to different questions, and so it can steer users:
+
+- **Round robin**: return several A records. Simple, but DNS does not know if a server is down unless health checks are added. A health check is a small test request that is repeated every few seconds.
 - **Weighted**: send 5% to a new version.
 - **Latency or geo based**: send users to a nearby region.
 - **Failover**: switch to a standby when a health check fails.
@@ -172,6 +185,11 @@ unit s
 Main server: 0-10 up; 10-180! down
 DNS answer: 0-40 main IP; 40-180 standby IP
 Unlucky user: 0-10 ok; 10-100! cached main IP; 100-180 standby
+step 0 Normal: DNS gives out the main IP, and each answer may be kept for 60 seconds.
+step 10 The main server fails. DNS does not know it yet, so its answer stays the same.
+step 39 The unlucky user's resolver asks now. It still gets the main IP and keeps it for 60 seconds.
+step 40 The health checks are sure. DNS now answers with the standby IP, but only those who ask again can hear it.
+step 100 The old copy has ended, and the resolver has asked again. The user reaches the standby, 90 seconds after the failure.
 ```
 
 The unlucky user asked just before second 40, so the old answer lives until second 100. Total outage for this user: 90 seconds, although the TTL is only 60. A useful formula is **detection time + TTL**, and more for clients that ignore the TTL.
@@ -219,20 +237,31 @@ The name gives one virtual IP, and the node's network rules pick a pod for each 
 |---|---|---|
 | Cache poisoning | Fake answer stored in a resolver | Random ports and IDs, DNSSEC |
 | DDoS on the DNS provider | Names stop resolving | Anycast, second provider |
-| Amplification | Small spoofed query, large reply to victim | No open resolvers, rate limits |
+| Amplification | Small query with a false sender address, large reply to the victim | No open resolvers, rate limits |
 | Subdomain takeover | CNAME points to a deleted cloud resource that an attacker claims | Remove stale records |
 
-The amplification attack works because UDP does not check the sender's address:
+The amplification attack works because UDP does not check the sender's address. An **open resolver** is one that answers anybody in the world:
 
 ```graph
-node Attacker 0 0 bad
-node Open resolver 1 0
-node Victim 2 0
-Attacker -> Open resolver: small query
-Open resolver -> Victim: large reply
+node Attacker 0.5 0 user-x
+node Resolver 1 0 1 server
+node Resolver 2 1 1 server
+node Victim 0.5 2 server
+Attacker -> Resolver 1
+Attacker -> Resolver 2
+Resolver 1 -> Victim
+Resolver 2 -> Victim
+start Resolver 1: answers anybody
+start Resolver 2: answers anybody
+step A normal query first. The resolver sends its reply to the address that is written in the query as the sender. | Attacker -> Resolver 1: query | Attacker: sender: own IP
+step Now the attacker writes the victim's IP there. With UDP, nobody checks if this is true. | Attacker: !sender: victim
+step The attacker sends this small query to many open resolvers at the same time. | Attacker -> Resolver 1: small query | Attacker -> Resolver 2: small query
+step The resolvers reply honestly, to the false sender. Large replies hit a victim that never asked. | Resolver 1 -> Victim: large reply | Resolver 2 -> Victim: large reply | Victim: !flooded
+step The fix: the resolvers now answer only clients from their own network. | Resolver 1: *own clients only | Resolver 2: *own clients only | Victim: -
+step The same queries come again. The resolvers drop them, and the victim gets nothing. | Attacker -> Resolver 1: small query | Attacker -> Resolver 2: small query | *Victim
 ```
 
-The attacker writes the **victim's IP** as the source of the query. The resolver honestly sends its answer there.
+So the attacker sends little, the victim receives a lot, and the victim sees only the addresses of the resolvers.
 
 **DNSSEC** signs records so they can be verified. It does **not** encrypt them. DNS over HTTPS or TLS encrypts the query but does not prove the record is genuine.
 
@@ -276,7 +305,7 @@ Authority count:16, Additional count:16
 ```
 
 ## A real query, byte by byte
-This is a full query for the A record of `www.example.com`. It is only 33 bytes.
+This is a full query for the A record of `www.example.com`. It is only 33 bytes. Two characters are one byte, written in hexadecimal.
 
 ```
 1a2b                         ID, chosen by the client
@@ -305,7 +334,7 @@ c00c                         pointer to the name at byte 12
 cb00710a                     203.0.113.10
 ```
 
-The value `c00c` is **name compression**. It says "the same name as before", which saves space.
+The value `c00c` is **name compression**. It says "the same name as at byte 12". Byte 12 is the first one after the header, so this is the name from the question. This saves space.
 
 ```fields
 c00c name:2, type:2, class:2, TTL:4, length:2, IPv4 address:4
@@ -407,6 +436,8 @@ edge.example.net.      31      IN    A       203.0.113.10
 4. **The answer lines**: name, TTL, class, type, value.
 5. **SERVER**: who answered. People often forget this and compare answers from two different resolvers.
 6. **Query time**: close to 0 to 20 ms often means a cached answer or a near resolver.
+
+You can skip the `OPT` lines. They belong to EDNS, the extension with which both sides say how large a UDP reply may be.
 
 The question line starts with `;` because it is only a comment. It is not an answer.
 
@@ -599,12 +630,12 @@ search corp.example.com example.com
 options timeout:2 attempts:2 ndots:1
 ```
 
-- **nameserver**: servers to ask, in order. glibc uses at most three. The second is used only if the first does not answer or returns a server error such as SERVFAIL. It is **not** asked when the first says NXDOMAIN.
+- **nameserver**: servers to ask, in order. glibc, the C library behind most Linux programs, uses at most three. The second is used only if the first does not answer or returns a server error such as SERVFAIL. It is **not** asked when the first says NXDOMAIN.
 - **search**: suffixes to try for short names. `ssh db1` can become `db1.corp.example.com`.
-- **timeout** and **attempts**: the glibc defaults are 5 seconds and 2. So if the first server is dead, **every lookup waits 5 seconds** before the second is tried. This explains many "the app is slow by exactly 5 seconds" problems.
+- **timeout** and **attempts**: how long to wait for one server, and how many rounds to make. The glibc defaults are 5 seconds and 2. So without this option, if the first server is dead, **every lookup waits 5 seconds** before the second is tried. In the file above it would wait 2. This explains many "the app is slow by exactly 5 seconds" problems.
 - **ndots**: explained below.
 
-What one lookup looks like when the first server is dead:
+What one lookup looks like with the default timeout when the first server is dead:
 
 ```timeline
 unit s
@@ -653,7 +684,7 @@ spec:
         value: "2"
 ```
 
-3. Run NodeLocal DNSCache, which keeps a cache on every node.
+3. Run NodeLocal DNSCache, which keeps a cache on every node (every machine of the cluster).
 4. Reuse HTTP connections, so that you need fewer lookups at all.
 
 ## Which DNS policy does a pod use?
@@ -672,7 +703,7 @@ If you set nothing, it is `ClusterFirst`: cluster names are answered by the clus
 Also, an open connection does not notice a DNS change. A database pool keeps using the old IP until the connection closes. Set a maximum connection lifetime.
 
 ## DHCP and DNS together
-People mix up these two because both are "network settings".
+DHCP is the service that gives a device its IP address and other settings when it joins a network. People mix up DHCP and DNS because both are "network settings".
 
 | | DHCP | DNS |
 |---|---|---|
@@ -718,7 +749,7 @@ DNS host -> Web host: A record
 ```
 
 ## Step 1: register and protect
-Buy `example.com`. Turn on automatic renewal, two-factor login and the transfer lock. An expired domain stops the website and the email together.
+Buy `example.com`. Turn on automatic renewal, two-factor login and the transfer lock, which stops others from moving the name to another registrar. An expired domain stops the website and the email together.
 
 ## Step 2: create the zone and point to it
 Create the zone at your DNS host. It gives you name servers, for example `ns1.dnshost.example` and `ns2.dnshost.example`. Enter these at the **registrar**. The registry then puts the NS records into `.com`.
@@ -735,7 +766,7 @@ www.example.com.     300   CNAME  example.com.
 Use a short TTL at first, and raise it when everything is stable. Add AAAA only if the server really works over IPv6. A broken AAAA record causes delays or errors for some users only.
 
 ## Step 4: get a certificate
-The certificate authority must check that you control the name. With ACME (used by Let's Encrypt) there are two common ways:
+A website needs a certificate for HTTPS. The company that signs it, the certificate authority, must first check that you control the name. ACME is the protocol that automates this, and Let's Encrypt uses it. There are two common ways:
 
 | Challenge | You prove control by | Good for |
 |---|---|---|
@@ -788,7 +819,7 @@ curl -sI https://example.com               # certificate and web server
 ```
 
 ## Step 7: DNSSEC, if you use it
-Turn on signing at the DNS host, then add the **DS record** at the registrar. The order matters in both directions. If you move to a new DNS host and leave the old DS record at the registrar, resolvers that check DNSSEC return SERVFAIL. The safe simple way is to remove the DS record, wait for its TTL to end, move, and then sign again.
+DNSSEC signs your records, so that resolvers can detect false ones. Turn on signing at the DNS host, then add the **DS record** at the registrar. It is a fingerprint of your key, and the parent zone publishes it. The order matters in both directions. If you move to a new DNS host and leave the old DS record at the registrar, resolvers that check DNSSEC return SERVFAIL. The safe simple way is to remove the DS record, wait for its TTL to end, move, and then sign again.
 
 ## Common mistakes
 1. Editing records at the registrar, when the name servers point to another company. The change has no effect.
@@ -862,7 +893,7 @@ What to do: keep the old server running, or make it forward to the new one. What
 ## Scenario 2: SERVFAIL for the whole domain
 The website is healthy by IP. `dig example.com` gives SERVFAIL, but `dig +cd example.com` gives an answer. So DNSSEC validation fails. Yesterday the team moved to a new DNS host.
 
-Cause: the registrar still holds the old DS record, which does not match the new keys. Fix: replace the DS record or remove it, then wait for its TTL.
+Cause: the registrar still holds the old DS record. This is the fingerprint of the old signing key, and it does not match the new keys. Fix: replace the DS record or remove it, then wait for its TTL.
 
 If `+cd` also fails, look at the delegation. Compare the NS records in the parent with the servers that really work, and ask each one directly.
 
@@ -910,7 +941,7 @@ Fix: Ask each authoritative server by itself for the `SOA` record and for the af
 ```
 
 @@lesson DNSSEC, DoT and DoH: what each one protects
-Interviewers like to mix these three. They solve different problems on different parts of the path.
+In classic DNS, others can read your questions, and nobody can prove that an answer is genuine. **DNS over TLS** (DoT) and **DNS over HTTPS** (DoH) solve the first problem, and **DNSSEC** solves the second. Interviewers like to mix these three, but they work on different parts of the path.
 
 ```graph
 node Laptop 0 0 user
@@ -952,17 +983,27 @@ example.com key -> A record: RRSIG
 | DS | A hash of the child's key, stored in the **parent** |
 | NSEC, NSEC3 | Signed proof that a name does not exist |
 
-The root key is already installed in the resolver. It can change: on 11 October 2026 a new root key (tag 38696) began to sign, in place of the one from 2017. Resolvers that update their keys automatically noticed nothing. A resolver in an old image with only the old key answers SERVFAIL for **every** name, so check this in appliances and containers that are never updated. To check `www.example.com`, the resolver goes down the chain: the root signs the DS of `.com`, `.com` signs the DS of `example.com`, and the key of `example.com` signs the A record. One broken link means SERVFAIL.
+To check `www.example.com`, the resolver goes down the chain: the root signs the DS of `.com`, `.com` signs the DS of `example.com`, and the key of `example.com` signs the A record. One broken link means SERVFAIL. This check is called **validation**.
+
+Where does the chain begin? The root key is already installed in the resolver. It can change: on 11 October 2026 a new root key (tag 38696) began to sign, in place of the one from 2017. Resolvers that update their keys automatically noticed nothing. A resolver in an old image with only the old key answers SERVFAIL for **every** name, so check this in appliances and containers that are never updated.
 
 Many zones use two keys. The **key signing key** (KSK) signs only the key set, and its hash is the DS in the parent. The **zone signing key** (ZSK) signs the records. You can then change the ZSK often, without asking the parent.
 
 ## Changing a provider without breaking the chain
+The new DNS host signs with a different key, which does not match an old DS in some cache. So you take the domain out of the chain for some days:
+
 ```timeline
 unit days
 DS in the parent: 0-1 old DS; 1-6 removed; 6-8 new DS
 DS in caches: 0-2 old DS; 2-6 none, so unsigned; 6-8 new DS
 NS in the parent: 0-2 old host; 2-8 new host
 Old DNS host: 0-5 keep it answering
+step 0 Normal: the old host signs the zone, and the DS in the parent matches its key.
+step 1 You remove the DS from the parent. Caches may hold it for one more day, so the old host must keep signing.
+step 2 The last cached DS is gone. Now the zone counts as unsigned, and you can change the name servers.
+step 4 The old NS records lived for two days in caches. From now on, all resolvers ask the new host.
+step 5 After one more day for safety, the old host can be switched off.
+step 6 The new host has signed the zone, and its DS goes into the parent. The chain is complete again.
 ```
 
 Here the DS record has a TTL of one day and the NS records of two days. The rule is: remove the DS, wait until every cached DS has expired, and only then move. A zone without a DS is treated as unsigned, and unsigned zones still resolve. A zone with a **wrong** DS does not.
@@ -989,6 +1030,10 @@ unit ms
 IPv6 try: 0-300! no answer, then cancelled
 IPv4 try: 250-300 wins
 Page data: 300-600 loads over IPv4
+step 0 The browser tries IPv6 first. In this network the packets disappear, but the browser cannot know that yet.
+step 250 Still no answer. The browser keeps the first try open and starts a second one over IPv4.
+step 300 IPv4 connects after 50 ms and wins. The browser cancels the IPv6 try and asks for the page.
+step 600 The page is there. The broken IPv6 cost 250 ms, not the many seconds of a full TCP timeout.
 ```
 
 So a user with a browser sees a small delay. A simple program that tries the addresses **one after another** may wait many seconds. This is a common reason for "it is fast in the browser and slow in my script". Compare `curl -4` with `curl -6` to prove it.
@@ -997,7 +1042,7 @@ So a user with a browser sees a small delay. A simple program that tries the add
 If a name has three A records, the resolver returns all three, and many servers change the order each time. Clients often take the first. This gives rough balancing, with two weak points. First, the load is uneven: one cached answer can serve thousands of users of one provider. Second, an answer may still contain a dead server. Browsers normally try the next address. Many programs do not.
 
 ## What the HTTPS record adds
-Without it, a browser finds out about HTTP/3 only after it has connected once with TCP and read the `Alt-Svc` header. The **HTTPS record** (type 65) says it in DNS:
+HTTP/3 runs over QUIC, a transport on top of UDP, and not over TCP. How does a browser know that a site supports it? Without the HTTPS record, it finds out only after it has connected once with TCP and read the `Alt-Svc` header. The **HTTPS record** (type 65) says it in DNS:
 
 ```
 example.com.  300  IN  HTTPS  1 . alpn="h3,h2" ipv4hint=203.0.113.10
@@ -1127,7 +1172,7 @@ Partly. With only a false answer in one cache, the attacker has no certificate, 
 **Weak answer:** "DNSSEC encrypts DNS." It signs. It does not encrypt.
 
 @@lesson DNS in the cloud and in Kubernetes, end to end
-In a real job you often have three DNS systems at once: one in the cluster, one in the cloud network and the public one. A good interview answer follows a name through all of them.
+In a real job you often have three DNS systems at once: one in the cluster, one in the cloud network and the public one. The cloud network is called a **VPC** (virtual private cloud): a private network of your own inside the cloud. A good interview answer follows a name through all of them.
 
 ## Who answers which name?
 | Name | Answered by | Seen from |
@@ -1184,9 +1229,9 @@ In AWS, each VPC has a built-in resolver. Its address is the base of the VPC ran
 
 **Private zone**: the same idea as split-horizon DNS. `db.int.example.com` gives `10.20.64.8` inside, and does not exist outside. Two settings of the VPC must be on: DNS support and DNS host names.
 
-**Company names**: an *outbound endpoint* with a rule sends `corp.example.com` to the DNS server in the office. An *inbound endpoint* does the opposite. The office asks it for private zone names. Asking the "plus two" address directly from the office is not supported.
+**Company names**: an *endpoint* is a door of the VPC, here for DNS questions. An *outbound endpoint* with a rule sends `corp.example.com` to the DNS server in the office. An *inbound endpoint* does the opposite. The office asks it for private zone names. Asking the "plus two" address directly from the office is not supported.
 
-**Private endpoints use DNS too.** After you create an interface endpoint with private DNS, the usual public name of the service returns a private address inside the VPC. The code does not change.
+**Private endpoints use DNS too.** An *interface endpoint* gives a cloud service, such as the queue service, a private address inside your VPC. After you create one with private DNS, the usual public name of the service returns a private address inside the VPC. The code does not change.
 
 ## A limit that surprises people
 AWS allows **1,024 packets per second** from one network interface to the resolver, and this limit cannot be raised. The time and metadata services share it. Above it, queries are dropped, so the symptom is "some lookups time out, at busy times only".
@@ -1229,7 +1274,7 @@ cat /etc/resolv.conf                        # which server and which search list
 - Only 1 fails: wrong namespace or name, or no such Service.
 - Only 2 fails: the zone is not attached to this VPC, or the name exists only in the public zone.
 - 1 works, 2 and 3 fail: CoreDNS cannot reach the resolver of the network.
-- All fail: CoreDNS is down, or a **NetworkPolicy** blocks port 53. This happens often when a team adds a "deny all outgoing" policy and forgets DNS.
+- All fail: CoreDNS is down, or a **NetworkPolicy**, a firewall rule for pods, blocks port 53. This happens often when a team adds a "deny all outgoing" policy and forgets DNS.
 
 > Follow-up: "The name resolves, but the connection is refused. Is it DNS?" No. For a normal Service, the name exists even when no pod is ready. Check `kubectl get endpointslices` next.
 
@@ -1277,6 +1322,11 @@ What you win: a history of who changed what and why, a second pair of eyes, a co
 unit s
 Zone: 0-100 old record; 100-120! gap; 120-500 new record
 Unlucky cache: 0-110 old record; 110-410! does not exist; 410-500 new
+step 0 Normal: the zone and this cache both have the old record.
+step 100 The tool deletes the old record. It will create the new one 20 seconds later.
+step 110 The copy in this cache ends at a bad moment. The resolver asks again and hears "does not exist".
+step 120 The new record is there. The source is right now, but this cache keeps the "no" for 300 seconds.
+step 410 The "no" expires. The resolver asks again, and its users finally reach the new address.
 ```
 
 A gap of 20 seconds became 5 minutes for users of that resolver, because the negative cache time is 300 seconds. If the provider can change both in one step (one batch), do that. If not, lower the negative cache time first.
@@ -1332,7 +1382,7 @@ Story: GitHub built OctoDNS to keep zones as YAML files in a Git repository and 
 "It is always DNS" is a joke with a true part. DNS sits before every connection, so a small error there looks like a total failure. Interviewers like the question, "Tell me about a big outage and what you learned." You need patterns, not dates.
 
 ## Pattern 1: automation removes a good record
-Large services update DNS by program, because servers come and go all day. In October 2025, the automation for the DynamoDB address in the AWS region `us-east-1` had a **race condition**. AWS described it in public. In short:
+Large services update DNS by program, because servers come and go all day. In October 2025, the automation for the DynamoDB address in the AWS region `us-east-1` had a **race condition**: the result depended on which of two programs was faster. AWS described it in public. In short:
 
 ```seq
 Slow worker -> DNS: begins to apply an old plan
@@ -1434,6 +1484,12 @@ Record: 0-20 old IP; 20-120 new IP
 Resolver, TTL 60: 0-60 old copy; 60-120 new
 CoreDNS, at most 30: 0-60 old copy; 60-120 new
 Java, always 30: 0-29 not asked; 29-89! old copy; 89-120 new
+step 0 The resolver and CoreDNS store the old IP. It may be used for 60 seconds.
+step 20 The record changes at the source. Nobody tells the caches.
+step 29 Java asks for the first time. It gets the old IP and keeps it for 30 seconds, by its own clock.
+step 59 Java asks again. The copies in CoreDNS and the resolver have one second left, so the old IP comes once more.
+step 60 Both caches expire and get the new IP. Java does not notice, because it does not ask now.
+step 89 Java's own 30 seconds are over. It asks again and gets the new IP, 69 seconds after the change.
 ```
 
 Here Java asked at second 29 and again at second 59, one second before the resolver's copy ended. So it used the old address until second 89, although the TTL was 60 and the change happened at second 20.
@@ -1515,7 +1571,7 @@ Fix: Lower the last value of the SOA to 300. Create the record first and send th
 
 
 @@lesson What your language does with a name: glibc, musl, Java, Go, Node and Python
-Two services run on the same machine and use the same `/etc/resolv.conf`. One recovers from a failover in 5 seconds, the other after minutes. The reason is the code between `connect()` and the network. This lesson compares the common ones, with measurements.
+Two services run on the same machine and use the same `/etc/resolv.conf`. One recovers from a failover in 5 seconds, the other after minutes. The reason is the code between `connect()` and the network. In C programs this is the C library: **glibc** on most Linux systems, and the smaller **musl** in Alpine images. Other languages use it or bring their own code. This lesson compares the common ones, with measurements.
 
 ## What getaddrinfo really does
 Most programs end in the C function `getaddrinfo`. It is **not** simply "ask DNS":
@@ -1554,7 +1610,25 @@ result after 5.05 s
 
 The A answer was there after one millisecond. But `getaddrinfo` returns both families together, so it waited for the full timeout and asked again. **One lost UDP packet costs 5 seconds**, not one round trip.
 
-In Kubernetes this loss had a special cause. The address of CoreDNS is virtual, and the node rewrites it with NAT. Two packets from the same port at the same moment both miss in the conntrack table and both try to create the same row. One wins, the other packet is dropped. `conntrack -S` shows it as `insert_failed`. Kernel fixes from 2018 and 2019 repaired most of these clashes, so today you see it mainly on old systems.
+In Kubernetes this loss had a special cause. The address of CoreDNS is virtual, and the node rewrites it with NAT. The node remembers each rewrite in the **conntrack table**, the kernel's list of connections. Two packets from the same port at the same moment both miss in this table and both try to create the same row. One wins, the other packet is dropped:
+
+```graph
+node Pod 0.5 0 box
+node Node with NAT 0.5 1 router
+node CoreDNS 0.5 2 server
+Pod -> Node with NAT
+Node with NAT -> CoreDNS
+step The program in the pod sends two questions at the same moment, from the same port. | Pod -> Node with NAT: A? and AAAA? | Pod: waits for A, waits for AAAA
+step The node looks for both packets in its table and finds no row. Both want to create the same one, and only A wins. | Node with NAT: *row by A, !no row for AAAA
+step The packet of A goes on to CoreDNS. | Node with NAT -> CoreDNS: A? | CoreDNS: A?
+step The packet of AAAA is dropped. Nobody tells the pod about it. | Node with NAT -x CoreDNS: AAAA? | Node with NAT: row by A
+step The answer for A comes back after a millisecond. | CoreDNS -> Node with NAT: A answer | Node with NAT -> Pod: A answer | Pod: has A, !waits for AAAA | CoreDNS: -
+step The function getaddrinfo returns both families together. So the program waits until the timeout of 5 seconds ends. | Pod: has A, !5 s waiting
+step Then it asks both again. Now the row exists, so nothing has to be created and both packets pass. | Pod -> Node with NAT: A? and AAAA? | Node with NAT -> CoreDNS: A? and AAAA? | CoreDNS: A?, AAAA?
+step Both answers arrive. The program can continue, 5 seconds late. | CoreDNS -> Node with NAT: both answers | Node with NAT -> Pod: both answers | Pod: has A, has AAAA | CoreDNS: -
+```
+
+`conntrack -S` shows it as `insert_failed`. Kernel fixes from 2018 and 2019 repaired most of these clashes, so today you see it mainly on old systems.
 
 | Repair | Why it works |
 |---|---|
@@ -1575,7 +1649,7 @@ In Kubernetes this loss had a special cause. The address of CoreDNS is virtual, 
 
 **Alpine against Debian** is a real source of "works in one image only". If two name servers have different zones, glibc always takes the first one, and musl takes the faster one. Never list servers that know different names.
 
-**Node.js**: by default only two lookups run at the same time, because libuv keeps half of the pool free for other work. Two slow lookups make all other lookups wait, although file reads continue. `dns.resolve4()` does not use the pool, but it also ignores `/etc/hosts`. Raise `UV_THREADPOOL_SIZE`, or keep connections open so that lookups are rare.
+**Node.js**: by default only two lookups run at the same time, because libuv, the library under Node.js that runs this pool, keeps half of it free for other work. Two slow lookups make all other lookups wait, although file reads continue. `dns.resolve4()` does not use the pool, but it also ignores `/etc/hosts`. Raise `UV_THREADPOOL_SIZE`, or keep connections open so that lookups are rare.
 
 **Go**: `GODEBUG=netdns=go+1` prints which of the two resolvers is used. Statically built images use the Go version.
 

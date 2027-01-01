@@ -438,20 +438,23 @@ lo               DOWN
 `docker exec -it web sh` does **not** talk to a program in the container. It starts a **new** process and puts it into the namespaces that exist:
 
 1. containerd's shim runs `runc exec`.
-2. runc opens the files in `/proc/PID/ns/` of the container's main process and calls `setns()` for each.
-3. It joins the same **cgroup** (the newest runc code does this before step 2), so your shell counts against the container's memory.
-4. It drops capabilities and loads the same seccomp filter, and then calls `execve("sh")`.
+2. runc starts a new process directly in the container's **cgroup**, so your shell counts against the container's memory from the first moment.
+3. This process opens the files in `/proc/PID/ns/` of the container's main process and calls `setns()` for each.
+4. It forks once more, because only a new child really enters the PID namespace.
+5. The child drops capabilities and loads the same seccomp filter, and then calls `execve("sh")`.
+
+This is the order since runc 1.4 on cgroup v2. Before that, and on cgroup v1, the process joins the cgroup only after the `setns()` calls.
 
 ```seq
 docker exec -> runc: start sh in container web
+runc -> Kernel: new process, directly in the container's cgroup
 runc -> Kernel: setns(user, mnt, pid, net, uts, ipc)
 runc -> Kernel: fork, because the PID namespace needs a new child
-runc -> Kernel: write the PID into cgroup.procs
 runc -> Kernel: drop rights, then execve("sh")
 note: PID 1 of the container never notices
 ```
 
-You can do steps 2 and 4 by hand with `nsenter`. This is my own container from a later lesson, joined from outside. Its host PID was 640 (output shortened):
+You can do steps 3 and 4, and the `execve` of step 5, by hand with `nsenter`. This is my own container from a later lesson, joined from outside. Its host PID was 640 (output shortened):
 
 ```
 # nsenter -t 640 -U -m -p -u -i -n -r --preserve-credentials /bin/sh

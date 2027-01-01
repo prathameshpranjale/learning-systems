@@ -21,7 +21,7 @@ There are only three honest reactions to "unknown":
 
 | Reaction | Needs | Risk if you skip that |
 |---|---|---|
-| Send it again | The receiver recognises a repeat (an idempotency key) | Charged twice |
+| Send it again | The receiver recognises a repeat by an **idempotency key**, one ID that all tries of the same action carry | Charged twice |
 | Ask "what happened to request k7?" | The receiver stores results by key | You ask, and nobody knows |
 | Give up and tell the user "checking" | A job that settles it later | The state stays open for ever |
 
@@ -61,13 +61,13 @@ The checker, the dashboard and the users look at the same server and disagree. S
 ## A process can stop for seconds
 Your code reads line by line, but the machine may freeze between any two lines:
 
-- **Garbage collection.** Java or Go may stop all threads. Modern collectors usually need a few ms or less, but a full collection on a large, nearly full heap can take seconds.
+- **Garbage collection** (GC) frees memory that the program no longer uses. For this, Java or Go may stop all threads. Modern collectors usually need a few ms or less, but a full collection on a large, nearly full heap can take seconds.
 - **The virtual machine** is paused while the cloud moves it or takes a snapshot.
 - **Memory pages** must be read back from swap.
 - **CPU limits.** A container that used its share waits for the next period.
 - A laptop lid closes, or someone presses Ctrl+Z.
 
-This code looks safe and is not:
+An example: a worker holds a **lease**, a lock that ends by itself after a fixed time, here after 10 seconds. It checks the lease and then writes. This code looks safe and is not:
 
 ```python
 if lease.valid_until > time.monotonic():   # still mine
@@ -82,13 +82,15 @@ Lease: 0-10 of A; 10-28 of B
 Worker B: 10-25 does the work; 25-28 still working
 ```
 
+At second 5, A checks its lease, and it is still valid. Then A stops for 20 seconds without noticing it. The lease ends at 10, and B takes over. At 25, A goes on with the very next line and writes old data over the work of B.
+
 Checking the clock again does not help, because the pause can come after the check. The **receiver** must refuse the old writer. The lesson on locks shows how, with a fencing token.
 
 How the languages differ:
 
 | | Pause risk | Timeout trap |
 |---|---|---|
-| Python | The garbage collector for cycles, and one long C call that keeps the GIL | `requests` has **no** default timeout |
+| Python | The garbage collector for cycles, and one long C call that keeps the GIL (the lock that lets only one thread run Python code) | `requests` has **no** default timeout |
 | Java | GC pauses; check them in the GC log | `HttpClient` waits for ever unless you set `timeout` on the request |
 | Go | Very short GC pauses, but no timeout in `http.DefaultClient` | Set `Client.Timeout` or a context |
 | C and C++ | No GC, but paging, VM pauses and lock waits remain | A blocking `recv` waits for ever without `SO_RCVTIMEO` or `poll` |
@@ -167,7 +169,9 @@ App -> Redis: SET, TTL 60 s
 App --> Client: 200 (through the balancer)
 ```
 
-On a cache **hit**, the steps pool, database and save fall away (7.5 ms), and 4.5 ms remain. On a **bad** day the same table explains the trouble, because two lines have no upper limit: the thread queue and the pool. When the database needs 65 ms instead of 6.5, connections are held ten times longer, so the pool runs empty and requests wait **in front of** the database. The database graph looks calm and users wait two seconds. Always measure the pool wait as its own number.
+On a cache **hit**, the steps pool, database and save fall away (7.5 ms), and 4.5 ms remain.
+
+On a **bad** day the same table explains the trouble, because two lines have no upper limit: the thread queue and the pool. The **pool** is the fixed set of open database connections that all requests share. When the database needs 65 ms instead of 6.5, each request keeps its connection ten times longer. So the pool runs empty, and the next requests wait **in front of** the database. The database graph looks calm, and users wait two seconds. Always measure the pool wait as its own number.
 
 ## Failure at each step
 | Step | If it fails | The user sees | Defence |
@@ -191,7 +195,7 @@ P(the page is slow)          = 1 - 0.366 = 63.4%
 
 To keep 99% of pages fast with 100 calls, each call must be fast in 0.99^(1/100) = 99.99% of cases. So you need a good **p99.99** of the part to get a good p99 of the whole.
 
-A simulation shows it, together with one cure:
+A simulation shows it, together with one cure. Each piece of data lies on two servers (**replicas**). If the first one has not answered after 16 ms, we ask the second one too and take the answer that comes first:
 
 ```python
 import random
@@ -209,7 +213,7 @@ def page(one, fanout, n=20000):   # the page waits for its slowest call
     return f"slow pages {slow:6.1%}   p50 {t[n//2]:4.0f} ms   p95 {t[int(n*.95)]:4.0f} ms"
 ```
 
-Its output with a fixed seed:
+Its output with a fixed seed (p50 is the value in the middle, and 95% of the pages are faster than p95):
 
 ```
   1 calls         slow pages   1.0%   p50   10 ms   p95   15 ms
@@ -218,8 +222,10 @@ Its output with a fixed seed:
 100 calls, hedged  slow pages   1.1%   p50   24 ms   p95   31 ms
 ```
 
+With 100 calls, 63.4% of the pages are slow, as calculated. With the cure, it is 1.1%.
+
 ## Hedged requests
-A **hedged request** is a second copy, sent to another replica only when the first is late. The first answer wins, and the other is cancelled. Here about 1% more calls removed almost all slow pages.
+This cure is called a **hedged request**: a second copy, sent to another replica only when the first is late. The first answer wins, and the other is cancelled. Here about 1% more calls removed almost all slow pages.
 
 ```timeline
 unit ms
@@ -240,7 +246,7 @@ The rules that keep it safe:
 Other cures: ask fewer servers, answer without the slowest 1% ("results may be incomplete"), and keep long jobs away from short ones.
 
 ## Deadline propagation
-A **deadline** is the moment after which nobody needs the answer. Pass on the time that is left, not a new full timeout at each hop. Measure with a **monotonic** clock, one that only goes forward:
+A **deadline** is the moment after which nobody needs the answer. Suppose the user waits at most 200 ms, and the first call has used 120. Then the next call may use only 80. So pass on the time that is left, not a new full timeout at each hop. Measure with a **monotonic** clock, one that only goes forward:
 
 ```python
 import time
@@ -307,7 +313,7 @@ Go passes the context through all calls, and gRPC sends the remaining time to th
 
 A server that takes a request from its queue first checks the deadline. If it has passed, it drops the request. This one check prevents much of the damage in the lesson on overload.
 
-> Averages hide this whole lesson. And percentiles cannot be averaged: the p99 of ten servers is not the mean of ten p99 values. Collect histograms and add up their buckets.
+> Averages hide this whole lesson. And percentiles cannot be averaged: the p99 of ten servers is not the mean of ten p99 values. Collect histograms (how many requests fell into each range of time) and add up their buckets.
 
 ```real
 Where: The home page of a delivery app asks 30 small services: address, offers, last orders, map, ratings. The page is ready when the last one answers.
@@ -343,7 +349,11 @@ round trip = (t3 - t0) - (t2 - t1)       = 22 - 2          = 20 ms
 offset     = ((t1 - t0) + (t2 - t3)) / 2 = (18 + (-2)) / 2 = 8 ms
 ```
 
-The client is 8 ms behind. The formula assumes that both ways take the same time, 10 ms each. If it were 16 ms there and 4 ms back, t1 would be 1024 and t2 1026, and the formula says 14 ms. The error is half of the difference between the two ways: (16 - 4) / 2 = 6 ms. **NTP cannot see this.** Within one data centre you usually get well under a few ms, over the internet often tens of ms, and with a broken configuration any number.
+The first line is the whole waiting time minus the 2 ms inside the server. For the second line, compare the clocks: the request seems to need 18 ms, the reply only 2. If both really need the same time, the clocks are wrong by half of the difference: (18 - 2) / 2 = 8. The client is 8 ms behind.
+
+The formula assumes that both ways take the same time, 10 ms each. Suppose it were 16 ms there and 4 ms back. Then t1 would be 1024 and t2 1026, and the formula says 14 ms. The error is half of the difference between the two ways: (16 - 4) / 2 = 6 ms. **NTP cannot see this.**
+
+Within one data centre you usually get well under a few ms, over the internet often tens of ms, and with a broken configuration any number.
 
 Corrections happen in two ways:
 
@@ -365,12 +375,24 @@ Corrections happen in two ways:
 ## Last write wins, and loses data
 Many stores keep the version with the highest timestamp (**last write wins**, LWW). Suppose the clock of server A is 200 ms ahead:
 
-| Real time | Event | Timestamp |
-|---|---|---|
-| 0 ms | Asha saves "Pune" through A | 200 |
-| 100 ms | Asha corrects it to "Mumbai" through B | 100 |
+```graph
+node Asha 0.5 0 user
+node Server A 0 1 store
+node Server B 1 1 store
+Asha -> Server A
+Asha -> Server B
+Server A -> Server B
+start Server A: clock +200 ms
+start Server B: clock is right
+step At 0 ms, Asha saves "Pune" through server A. Its clock is fast, so the value gets the timestamp 200. | Asha -> Server A: Pune | Server A: clock +200 ms, *Pune at 200
+step At 100 ms, she corrects it to "Mumbai" through server B. This clock is right, so the timestamp is 100. | Asha -> Server B: Mumbai | Server B: clock is right, *Mumbai at 100
+step Both servers say OK. Asha believes that her correction is saved. | Server A -> Asha: OK | Server B -> Asha: OK | Asha: expects Mumbai
+step Now the two servers compare their versions. | Server A -> Server B: Pune at 200 | Server B -> Server A: Mumbai at 100
+step Each keeps the higher timestamp. 200 is more than 100, so the older "Pune" replaces the newer "Mumbai". | Server B: clock is right, !Pune at 200
+step Asha loads the page again and sees the wrong city. | Server B -> Asha: Pune | Asha: !sees Pune
+```
 
-"Mumbai" is newer, but 100 is less than 200, so the store keeps "Pune". Both saves returned OK. There is no error and no log line. The same happens with two writes at the same time: one simply disappears.
+"Mumbai" is newer, and it is gone. There is no error and no log line. The same happens with two writes at the same time: one of them disappears.
 
 LWW is fine when each key is written once, or when losing one of two versions does not matter (a cache, "last seen"). It is wrong for counters, carts and balances.
 
@@ -388,10 +410,10 @@ B -> C: B counts 3, sends 3
 note: C did one thing alone (1): max(1, 3) + 1 = 4
 ```
 
-If X caused Y, X has the smaller number. **The reverse is not true**: C's own event has number 1 and A's sending also has 1, and neither knew of the other. With the node name as a second key, `(1, A) < (1, C)`, everyone gets the same total order. It is a fair rule, not the truth about time.
+The numbers can only grow along a chain of messages, because each receiver takes the maximum and adds 1. So if X caused Y, X has the smaller number. **The reverse is not true**: C's own event has number 1 and A's sending also has 1, and neither knew of the other. With the node name as a second key, `(1, A) < (1, C)`, everyone gets the same total order. It is a fair rule, not the truth about time.
 
 ## Vector clocks: finding conflicts
-A **vector clock** keeps one counter per node. The same story, written as [A, B, C]:
+A Lamport number cannot tell you whether two events knew of each other. For this you need more than one number. A **vector clock** keeps one counter per node. Each node raises only its own counter. On receiving, it takes the larger value at each position and then adds 1 to its own. The same story, written as [A, B, C]:
 
 | Event | Vector |
 |---|---|
@@ -425,7 +447,7 @@ Lamport numbers say nothing about the hour. A **hybrid logical clock** (HLC) is 
 | B receives | 100 | (105, 1) |
 | B sends | 100 | (105, 2) |
 
-B's events come after A's, as they should, although B's clock says 100. The value stays close to real time and can be packed into 64 bits. CockroachDB and YugabyteDB use it. The rule on receiving: take the maximum of your wall clock, your last value and the received one. If your wall clock alone is the largest, the counter starts again at 0. Otherwise the new counter is one more than the highest counter seen with that time.
+B's wall clock shows only 100, but B has just heard of 105. So it keeps 105 and raises the counter instead. B's events come after A's, as they should. The value stays close to real time and can be packed into 64 bits. CockroachDB and YugabyteDB use it. The rule on receiving: take the maximum of your wall clock, your last value and the received one. If your wall clock alone is the largest, the counter starts again at 0. Otherwise the new counter is one more than the highest counter seen with that time.
 
 ## TrueTime: admitting the error
 Google's **TrueTime** does not return a time but an interval `[earliest, latest]` that surely contains the true time. GPS receivers and atomic clocks keep it small. The Spanner paper (2012) reports an uncertainty of about 1 to 7 ms, 4 ms most of the time, on each side.
@@ -442,7 +464,7 @@ Interval taken at real time 4: 0-8 s is the end, 8
 Commit: 4-12 wait until 8 is surely over; 12-14 visible to all
 ```
 
-With 4 ms on each side, the wait is about 8 ms. Copying to other replicas happens meanwhile, so much of it is hidden. The gain: any transaction that starts after this one gets a higher timestamp, everywhere, without asking anybody.
+Here the error is 4 ms on each side. At real time 4, the interval is 0 to 8, so `s` is 8. At real time 12, it is 8 to 16: now 8 is over for everybody. The wait is about 8 ms. Copying to other replicas happens meanwhile, so much of it is hidden. The gain: any transaction that starts after this one gets a higher timestamp, everywhere, without asking anybody.
 
 ## Which one to use
 | Need | Use |
@@ -496,13 +518,13 @@ Real defaults show the range of taste:
 etcd's documentation asks for an election timeout of at least 10 times the round trip. With 80 ms between continents, that means 800 ms or more.
 
 ## Phi accrual: how suspicious?
-A fixed limit does not fit both a quiet LAN and a busy cloud. The **phi accrual** detector learns the usual gap between heartbeats and gives a number for the suspicion:
+A fixed limit does not fit both a quiet LAN and a busy cloud. Suppose heartbeats usually come every 1,000 ms, often 100 ms earlier or later. After 1,100 ms of silence, nobody should worry. After 1,500 ms, something is wrong. The **phi accrual** detector learns the usual gap and turns the silence into a number for the suspicion:
 
 ```
 phi = -log10( probability that a heartbeat still arrives later than now )
 ```
 
-Phi 1 means: a wrong alarm in 1 of 10 cases. Phi 2: 1 of 100. Suppose gaps are normally distributed with a mean of 1,000 ms and a deviation of 100 ms:
+Phi 1 means: if you raise the alarm now, it is wrong in 1 of 10 cases. Phi 2: in 1 of 100. For our example (gaps normally distributed, mean 1,000 ms, deviation 100 ms), this gives:
 
 | Silence so far | Chance that it is only late | Phi |
 |---|---|---|
@@ -518,20 +540,27 @@ If the network becomes less regular, the deviation grows and the detector become
 If each of 1,000 nodes sends a heartbeat to each other every second, that is about 1,000,000 messages a second. A central monitor needs only 1,000, but it is a single point of failure and has a single point of view. Two better ideas follow.
 
 ## Gossip
-In **gossip**, each node passes its news to a few random nodes at regular intervals. They pass it on, like a rumour.
+In **gossip**, each node passes its news to a few random nodes at regular intervals. They pass it on, like a rumour. Here each node tells two others per round:
 
 ```graph
-node A 0 1
-node B 1 0
-node C 1 2
-node D 2 0
-node E 2 1
-node F 2 2
-A -> B: round 1
-A -> C: round 1
-B -> D: round 2
-B -> E: round 2
-C -> F: round 2
+node Node A 0 1 server
+node Node B 1 0 server
+node Node C 1 2 server
+node Node D 2 0 server
+node Node E 2 1 server
+node Node F 2 2 server
+Node A -> Node B
+Node A -> Node C
+Node A -> Node E
+Node B -> Node D
+Node B -> Node E
+Node C -> Node F
+Node E -> Node D
+step Node A learns something new: node G has joined the cluster. | Node A: *G joined
+step Round 1. A does not tell everybody. It picks two nodes at random: B and C. | Node A -> Node B: G joined | Node A -> Node C: G joined | Node B: *G joined | Node C: *G joined
+step Round 2. Now three nodes pass it on. E hears it twice, which does no harm. The message to D gets lost. | Node A -> Node B: G joined | Node A -> Node E: G joined | Node B -> Node E: G joined | Node B -x Node D: G joined | Node C -> Node F: G joined | Node C -> Node A: G joined | Node E: *G joined | Node F: *G joined
+step Round 3. Five nodes pass it on. Only the messages to D are drawn, because the others bring nothing new. | Node B -> Node D: G joined | Node E -> Node D: G joined | Node D: *G joined
+step Everybody knows it. No node sent more than two messages per round, and the lost message did not matter. | *Node A | *Node B | *Node C | *Node D | *Node E | *Node F
 ```
 
 The number of informed nodes multiplies each round, so the number of rounds grows with the **logarithm** of the cluster size. A small simulation, where each informed node tells 3 random nodes per round:
@@ -598,7 +627,7 @@ Fix: Every takeover raises an ownership number that is stored with the session. 
 ## What is sent
 | Method | The follower gets | Note |
 |---|---|---|
-| Statement | The SQL text | Breaks with `NOW()`, `RANDOM()`, or an `UPDATE ... LIMIT` without an order |
+| Statement | The SQL text | Breaks with `NOW()`, `RANDOM()`, or an `UPDATE ... LIMIT` without an order, because each machine gets another result |
 | Physical log | "Page 812, bytes 40 to 95 change to ..." | Exact and fast; usually needs the same major version. PostgreSQL streaming replication |
 | Logical (row) log | "In `users`, row 7: city = Pune" | Works between versions, and feeds other systems. MySQL row format, PostgreSQL logical replication, CDC (change data capture: a stream of the changes for other programs) |
 
@@ -624,7 +653,9 @@ PostgreSQL lets you choose per transaction with `synchronous_commit`, once synch
 | `on` | The standby flushed it | Nothing, if you promote that standby |
 | `remote_apply` | The standby can show it to readers | Nothing, and reads there are fresh |
 
-**Semi-synchronous** means: wait for **one** of several followers. PostgreSQL writes it `ANY 1 (s1, s2)`. MySQL's semi-synchronous mode waits until a replica has received and logged the event, and after a timeout (10 seconds by default) it **falls back to asynchronous**. Clients get no error, only the server's log and status show it. Alert on that fallback. PostgreSQL does not fall back: with no synchronous standby left, commits wait. That is the choice between losing data and standing still, made by a default setting.
+**Semi-synchronous** means: wait for **one** of several followers. So one slow or dead follower does not stop the commits. PostgreSQL writes it `ANY 1 (s1, s2)`.
+
+What if no follower answers at all? MySQL's semi-synchronous mode waits until a replica has received and logged the event, and after a timeout (10 seconds by default) it **falls back to asynchronous**. Clients get no error, only the server's log and status show it. Alert on that fallback. PostgreSQL does not fall back: with no synchronous standby left, commits wait. That is the choice between losing data and standing still, made by a default setting.
 
 ## What each kind costs
 Suppose the local flush takes 1 ms, the zone next door is 1 ms away (round trip), and another region 60 ms:
@@ -661,7 +692,7 @@ Clients: 10-35! writes fail; 35-60 write to leader 2
 ```
 
 1. **Detect.** Several observers must agree. One observer may only have a broken line.
-2. **Fence the old leader.** Make sure it cannot write: switch it off, take away its disk or its address, or make everything check an epoch number. This step is often missing, and it is the one that prevents disasters.
+2. **Fence the old leader.** Make sure it cannot write: switch it off, take away its disk or its address, or make everything check an **epoch**, a number that grows with each new leader. This step is often missing, and it is the one that prevents disasters.
 3. **Choose** the follower with the most complete log. Compare log positions, not lag in seconds.
 4. **Let it finish** applying the log it has, then open it for writes on a new **timeline** (PostgreSQL's name for a new branch of history).
 5. **Send clients there.** DNS, a virtual address, a proxy. Old connections must be cut, or they stay on the dead node.
@@ -671,17 +702,32 @@ Clients: 10-35! writes fail; 35-60 write to leader 2
 If the failover program itself dies in the middle, a second one must be able to continue. So its state belongs in a store with consensus, such as etcd. Patroni for PostgreSQL works this way: the leader holds a key with a time limit there and **stops accepting writes when it cannot renew it**.
 
 ## Split brain
+**Split brain** means that two nodes act as leader at the same time. It happens when step 2 of the failover, the fencing, is missing:
+
 ```graph
-node App A 0 0
-node App B 0 1
-node Old leader 1 0 bad
-node New leader 1 1
-App A -> Old leader: order 901 (Asha)
-App B -> New leader: order 901 (Ben)
-Old leader -> New leader: no contact
+node App A 0 0 server
+node App B 0 1 server
+node Database 1 1 0 store
+node Database 2 1 1 store
+App A -> Database 1
+App B -> Database 2
+App B -> Database 1
+App A -> Database 2
+Database 1 -> Database 2
+start Database 1: leader
+start Database 2: follower
+step Normal. Both apps write to Database 1, the leader. It copies each order to Database 2. | App A -> Database 1: order 899 | App B -> Database 1: order 900 | Database 1 -> Database 2: 899, 900 | Database 1: leader, orders to 900 | Database 2: follower, orders to 900
+step The line between the databases breaks. Database 1 works, but for the failover program it looks dead. | Database 1 -x Database 2: heartbeat
+step The program promotes Database 2. Nobody stops Database 1, so there are two leaders now. | Database 1: !leader, orders to 900 | Database 2: !leader, orders to 900
+step App A still has a connection to Database 1. Asha's order gets the number 901 and is confirmed. | App A -> Database 1: Asha's order | Database 1: !leader, orders to 900, *901 Asha
+step App B already uses Database 2. Ben's order gets the number 901 too, and is also confirmed. | App B -> Database 2: Ben's order | Database 2: !leader, orders to 900, *901 Ben
+step The line works again, and the two histories do not fit together. Which order is 901? | Database 1 -> Database 2: 901 Asha | Database 1: !leader, orders to 900, !901 Asha | Database 2: !leader, orders to 900, !901 Ben
+step Now with a fix: only the holder of a lease may write. Database 1 is cut off and cannot renew its lease. | Database 1: leader, orders to 900, ~lease ends | Database 2: follower, orders to 900
+step When the lease has ended, Database 1 refuses all writes. Only then is Database 2 promoted. | App A -> Database 1: Asha's order | Database 1 -> App A: refused | Database 1: !no lease, orders to 900 | Database 2: *leader, orders to 900
+step App A goes to the new leader. There is one order 901, and one history. | App A -> Database 2: Asha's order | Database 2: leader, orders to 900, *901 Asha
 ```
 
-Both give out number 901 and both confirm. Afterwards no program can decide which one is right. Even deleting the smaller side does not undo what left the system: emails, payments, parcels.
+Without the fix, no program can decide afterwards which 901 is right. Even deleting the smaller side does not undo what left the system: emails, payments, parcels.
 
 > Two nodes cannot solve this. If they lose contact, each sees the same thing: silence. You need a third vote, even if it is a small machine without data.
 
@@ -697,6 +743,7 @@ Both give out number 901 and both confirm. Afterwards no program can decide whic
 The exact version of the first fix uses the log position:
 
 ```sql
+-- LSN = log sequence number, a position in the log
 -- on the leader, right after the commit: remember this for the session
 SELECT pg_current_wal_lsn();                      -- '0/5A3F2C8'
 -- on the replica, before reading:
@@ -747,7 +794,8 @@ Both users got OK at once. A moment later each leader receives a change for a ro
 Rules over several rows are the hard part. "Each email only once" or "stock never below 0" cannot be checked by one leader alone, because the other may accept a colliding write at the same moment.
 
 ## Leaderless: the client writes to several
-Here no node is special. A **coordinator** (any node, or the client library) sends each write to all N replicas of the key and waits for W answers. A read asks and waits for R answers and takes the newest version. The basic idea of `W + R > N` is in "Consistency, replication and sharding" in System Design Fundamentals.
+Here no node is special. A **coordinator** (any node, or the client library) sends each write to all N replicas of the key and waits for W answers. A read asks and waits for R answers and takes the newest version.
+Why does the reader find the newest version? Take N = 3, W = 2 and R = 2. The writer reached 2 of 3 replicas, and the reader asks 2 of 3. Two groups of 2 cannot both fit into 3 without sharing one. That shared replica has the new version. This is the rule `W + R > N`. Its basic idea is also in "Consistency, replication and sharding" in System Design Fundamentals.
 
 Start with N = 3, W = 2, R = 2, press Write and then Read: fresh. Now set R to 1 and do it again. The read shows the worst case, and it is stale. Then click a node to take it down, press Write, and click it again: it comes back with its old version, because nobody has repaired it. Finally set W = 3 and take one node down. The write fails, yet the nodes it reached keep the value.
 
@@ -759,7 +807,7 @@ Start with N = 3, W = 2, R = 2, press Write and then Read: fresh. Now set R to 1
 |---|---|---|---|
 | Coordinator got the write | Coordinator dies | Timeout | Nothing was stored. Retry |
 | One replica stored it | Coordinator dies | Timeout, **unknown** | The value sits on 1 of 3. A later read may find it and spread it |
-| Two stored it, one is down | The third replica is dead | OK | A hint, read repair or anti-entropy brings the third up to date |
+| Two stored it, one is down | The third replica is dead | OK | One of the repair methods below (hint, read repair, anti-entropy) brings the third up to date |
 | Only one stored it, two are down | | Error, "not enough replicas" | **The one copy is not taken back.** "Failed" means "maybe" |
 | Network split 2 and 1 | | Side of 2: works. Side of 1: error for W = 2 | The single node is behind until it is repaired |
 
@@ -770,7 +818,7 @@ Start with N = 3, W = 2, R = 2, press Write and then Read: fresh. Now set R to 1
 
 **3. Read repair.** The reader gets v7, v7 and v6, returns v7, and writes v7 to the slow replica. This repairs only what is read.
 
-**4. Anti-entropy with Merkle trees.** Two replicas compare everything in the background without sending everything. Each builds a tree of hashes. The leaves are hashes of small key ranges, and each parent is the hash of its children.
+**4. Anti-entropy with Merkle trees.** Two replicas compare everything in the background without sending everything. Each builds a tree of hashes. The leaves are hashes of small key ranges, and each parent is the hash of its children. So if two parents are equal, everything below them is equal too, and nobody has to look there.
 
 ```tree
 root | A: 91c, B: 4f0, different, go down
@@ -790,9 +838,13 @@ unit ms
 Write v2 (W=2): 0-90 R1 has it at 10, R2 at 90
 Read by Asha: 20-35 asks R1 and R3: v2
 Read by Ben: 40-55 asks R2 and R3: v1
+step 10 R1 has v2. The copy for R2 is still on its way, so the write is not confirmed yet.
+step 35 Asha asked R1 and R3. One of them has v2, the newest version, so she sees v2.
+step 55 Ben started later, but he asked R2 and R3. Neither of them has v2 yet, so he sees v1.
+step 90 R2 has v2 as well. Now two replicas have it, and the writer gets its OK.
 ```
 
-Ben reads **after** Asha and sees **older** data. Both obeyed the rule R = 2. Linearizable stores forbid this (next lesson). The cure is that Asha's read first brings v2 to a second replica and only then answers. Then it costs a second round trip.
+Ben reads **after** Asha and sees **older** data. Both obeyed the rule R = 2. The rule promises only that reads **after** the OK find v2. Linearizable stores forbid this (next lesson). The cure is that Asha's read first brings v2 to a second replica and only then answers. Then it costs a second round trip.
 
 ## Chain replication
 The replicas form a line. Writes enter at the head and pass through all, reads go to the tail.
@@ -820,9 +872,9 @@ The tail answers the writer. What the tail has, all have, so reads there are lin
 The weak side: one slow node slows every write, and a separate service with consensus must decide who is in the chain. In a split without that service, two heads could appear.
 
 ## CRDTs: types that merge by themselves
-A **CRDT** (conflict-free replicated data type) has a merge rule with three properties: the order does not matter, the grouping does not matter, and merging twice changes nothing. Then all replicas reach the same value, however messages are delayed or repeated.
+Two phones without a network both change the same shopping list. Later the lists must become one, without asking anybody. A **CRDT** (conflict-free replicated data type) is a data type made for this. It has a merge rule with three properties: the order does not matter, the grouping does not matter, and merging twice changes nothing. Then all replicas reach the same value, however messages are delayed or repeated.
 
-**A counter.** A simple number fails: is "7 and 8" 8 or 15? So each node counts only its own changes, one map for additions and one for subtractions. Merge takes the maximum per node.
+**A counter.** One plain number for each node fails. Suppose A says 7 and B says 8. Are these the same 7 clicks plus one more, so 8? Or 15 different clicks? So each node counts only its own changes, one map for additions and one for subtractions. Merge takes the maximum per node.
 
 | Step | A knows | B knows |
 |---|---|---|
@@ -830,7 +882,7 @@ A **CRDT** (conflict-free replicated data type) has a merge rule with three prop
 | A merges B | plus {A: 5, B: 3}, minus {B: 1}: **7** | |
 | A merges B again | The maximum changes nothing: **7** | |
 
-**A set.** "Remove milk" and "add milk" at the same time: which counts? In an **OR-Set** each add gets a unique tag, and a remove deletes only the tags it has **seen**. The concurrent add has a tag that the remover did not know, so milk stays.
+**A set.** "Remove milk" and "add milk" at the same time: which counts? In an **OR-Set** (observed-remove set) each add gets a unique tag, and a remove deletes only the tags it has **seen**. The concurrent add has a tag that the remover did not know, so milk stays.
 
 ```python
 import uuid
@@ -928,7 +980,7 @@ Ben: 70-80 reads both, writes "Great news"
 Chen, forbidden: 90-100! sees Ben's reply, not "Found them!"
 ```
 
-Without causal order, Chen reads "Lost my keys" and "Great news". Causal is the strongest useful model that can stay available for clients that remain with their server. The usual implementation: each write carries the versions it depends on, and a replica shows it only after it has those.
+Without causal order, Chen reads "Lost my keys" and "Great news". Causal is the strongest useful model that can stay available for clients that remain with their server. The usual implementation: each write carries the versions it depends on, and a replica shows it only after it has those. Here, Ben's reply carries "depends on Asha's second post". If the reply reaches Chen's replica first, the replica holds it back until that post has arrived.
 
 ## The four session guarantees
 These hold for **one** user's session and are cheap. They remove most complaints:
@@ -992,7 +1044,7 @@ The decision is made **per operation**, not once for the company. The same shop 
 | Causal, read your writes | Work, if each client stays with its server ("sticky") |
 | Monotonic reads, monotonic writes, writes follow reads, eventual | Every node can answer |
 
-This is the classification used by Jepsen, based on published proofs.
+This is the classification used by Jepsen, a project that tests whether databases keep their promises. It is based on published proofs.
 
 ## PACELC
 CAP is silent about normal days, but you pay on those too. **PACELC**: if Partition, then A or C; **E**lse, Latency or Consistency.
@@ -1022,12 +1074,14 @@ Fix: Bind each session to one replica, which gives monotonic reads for free. If 
 
 The outline of an election is in "Consistent hashing, leader election and consensus" in System Design Fundamentals. Here is the complete algorithm.
 
+First the basic idea, with three nodes. One of them is the leader. A client sends it `x = 5`. The leader writes this entry into its log and sends it to the other two. As soon as 2 of 3 nodes have it on disk, the entry is **committed**, and the client gets its OK. One node may die now, and the entry is still there. All the rest of Raft makes sure that this stays true when leaders change.
+
 ## What each node keeps
 | Kept on disk, **flushed before answering** | Kept in memory |
 |---|---|
 | `currentTerm`: the highest term seen | `commitIndex`: up to here entries are safe |
 | `votedFor`: who got my vote in this term | `lastApplied`: up to here they are executed |
-| `log[]`: entries with index, term, command | Leader only: `nextIndex`, `matchIndex` per follower |
+| `log[]`: entries with index, term, command | Leader only, per follower: `nextIndex` (the next entry to send) and `matchIndex` (up to here it has a copy) |
 
 Why flush the vote? A node votes for A, restarts, forgets it, and votes for B in the same term. Then two leaders exist in one term, and the proof is broken.
 
@@ -1082,16 +1136,31 @@ Follower: 1:t1, 2:t1, 3:t2, *4:t3, *5:t3, *6:t3
 The deleted entries were never **committed**, so no client got an OK for them. (Being stored on a majority is not always enough for that: see the next section.) But their clients may have seen a timeout: "unknown", again.
 
 ## The commit rule with a trap
-A leader may commit by counting copies **only for entries of its own term**. Why? Five nodes, S1 to S5:
+A leader may commit by counting copies **only for entries of its own term**. Why? Look at five nodes, S1 to S5. All have the same entry 1. Watch what happens to entry 2:
 
-| Step | What happens | Entry 2 |
-|---|---|---|
-| a | S1 leads in term 2, writes entry 2, and reaches only S2 | S1:t2, S2:t2 |
-| b | S1 dies. S5 wins term 3 with votes from S3 and S4, and writes its own entry 2 only locally | S5:t3 |
-| c | S5 dies. S1 returns, wins term 4, and copies its old entry 2 to S3 | S1, S2, S3: t2, **a majority** |
-| d | S1 dies. S5 returns. Its last term is 3, which is higher than 2, so S2, S3 and S4 may vote for it | S5 overwrites entry 2 on all |
+```graph
+node S1 0 1 server
+node S2 1 0 server
+node S3 1 1 server
+node S4 1 2 server
+node S5 2 1 server
+S1 -> S2
+S1 -> S3
+S1 -> S4
+S5 -> S2
+S5 -> S3
+S5 -> S4
+step S1 leads in term 2. It writes entry 2, but the copy reaches only S2. | S1 -> S2: entry 2 | S1: leader term 2, *entry 2: term 2 | S2: *entry 2: term 2
+step S1 crashes. S3 and S4 do not know entry 2, so they vote for S5. It is the leader of term 3. | !S1 | S1: entry 2: term 2 | S3 -> S5: vote | S4 -> S5: vote | S5: *leader term 3
+step S5 writes its own entry 2. It crashes before it can send a copy. | S5: *entry 2: term 3 | !S5
+step S1 is back and wins term 4. It copies its old entry 2 to S3. Now 3 of 5 nodes have it: a majority. | +S1 | S1: leader term 4, entry 2: term 2 | S1 -> S3: entry 2 | S3: *entry 2: term 2
+step S1 crashes again, and S5 returns. Its last entry has term 3, more than term 2, so S2, S3 and S4 may vote for it. | !S1 | S1: entry 2: term 2 | +S5 | S2 -> S5: vote | S3 -> S5: vote | S4 -> S5: vote | S5: *leader term 5, entry 2: term 3
+step S5 overwrites entry 2 on the others. If S1 had said "committed" in step 4, a confirmed write would be lost now. | S5 -> S2: entry 2 | S5 -> S3: entry 2 | S5 -> S4: entry 2 | S2: !entry 2: term 3 | S3: !entry 2: term 3 | S4: !entry 2: term 3
+step The fix, from step 4 on: S1 first brings an entry of its own term 4 to a majority, and only then says "committed". | +S1 | !S5 | S5: entry 2: term 3 | S1: leader term 4, entry 2: term 2, *entry 3: term 4 | S1 -> S2: entry 3 | S1 -> S3: entry 3 | S2: entry 2: term 2, *entry 3: term 4 | S3: entry 2: term 2, *entry 3: term 4 | S4: -
+step If S1 crashes now, S2 and S3 have a last term of 4. They refuse S5, so it cannot win, and entry 2 is safe too. | !S1 | S1: entry 2: term 2, entry 3: term 4 | +S5 | S5 -> S2: vote for me | S5 -> S3: vote for me | S2 -> S5: no | S3 -> S5: no
+```
 
-If S1 had said "committed" in step c, a confirmed write would be lost in step d. So S1 must first commit an entry of term 4. Then S2 and S3 have a last term of 4 and refuse S5. Entries before it are committed together with it.
+So copies on a majority are not enough for an entry of an **older** term. When the entry of term 4 is committed, all entries before it are committed together with it.
 
 For this reason a new leader writes an empty entry (**no-op**) at the start of its term. Until it is committed, the leader does not know for sure what is committed.
 
@@ -1176,8 +1245,10 @@ Fix: Never return a node under its old identity without its disk. Remove it from
 @@lesson Locks, leases and coordination services
 You seldom write consensus yourself. You rent it from a small cluster: etcd, ZooKeeper or Consul. This lesson shows what they give you, how a distributed lock really works, and why the lock alone is not enough.
 
+The typical job: four servers can build the nightly report, but only one of them may do it. Each asks the small cluster for the lock, and the cluster gives it to one. For this, the nodes of the cluster must agree on who was first. So we begin with the older algorithm behind such agreement, and then come to the locks.
+
 ## Paxos in outline
-Paxos came before Raft and is what the literature means by "consensus". For **one** value there are two rounds:
+Paxos came before Raft and is what the literature means by "consensus". A **proposer** suggests a value, and the **acceptors** vote on it. For **one** value there are two rounds:
 
 ```seq
 Proposer -> Acceptors: prepare(n = 8)
@@ -1221,6 +1292,8 @@ And here the trouble returns. The end of a lease is decided by the clock of the 
 | While holding | B waits until the lease ends | **A continues after the end: two owners** | A must stop by itself before the end |
 | During the work | Half-done work stays | A finishes on top of B's work | A's writes to the storage may still arrive |
 | Before the release | B waits for the end of the lease | A releases **B's** lock, if the release does not check the owner | Expires by itself |
+
+The middle column is the dangerous one. A wakes up and does not know that its time is over. It can do two kinds of damage: it writes over the work of B, and it may even delete the lock that now belongs to B. Then a third client gets in too. The second damage is easy to prevent: a release must check "is this lock still mine?". The first one needs the next idea.
 
 ## Fencing tokens
 Each new owner gets a higher number. The **storage** remembers the highest number that it saw and refuses lower ones.
@@ -1272,7 +1345,7 @@ A lock in one Redis is `SET key random NX PX 30000`, and the release deletes the
 | | Martin Kleppmann, 2016 | Salvatore Sanfilippo (antirez), author of Redis |
 |---|---|---|
 | Pauses | A client can stop after the check and write with an expired lock | True for **every** lock with automatic release, not only Redlock. Redlock checks the time again after acquiring |
-| Fencing | Redlock has no growing number, so the storage cannot refuse old owners | If the storage can check numbers and order, you hardly need the lock. A random token with compare-and-set also works |
+| Fencing | Redlock has no growing number, so the storage cannot refuse old owners | If the storage can check numbers and order, you hardly need the lock. A random token with compare-and-set (write only if the expected value is still there) also works |
 | Clocks | Safety depends on bounded delays and on clocks that do not jump. Raft needs time only for progress, not for safety | Only a similar speed of clocks is needed. Jumps can be prevented by careful operation. The reply agreed that Redis should use a monotonic clock |
 | Advice | For efficiency, one Redis is enough. For correctness, use a consensus system plus fencing | Redlock is practical and safe enough for many real systems |
 
@@ -1346,7 +1419,7 @@ Story: Jepsen tested locks in etcd 3.4.3 with leases of 2 seconds and processes 
 | **Ring or rendezvous** | Hash without a table | Few keys move, no central service | Little control over single keys |
 | **Directory** | A table says key or range → node | Any key can be moved | The table must be available, cached and correct |
 
-Real systems combine them. **Hash into many fixed slots, then a small directory from slot to node.** Redis Cluster has 16,384 slots. Many sharded SQL systems use a few thousand logical shards. Moving data then means moving whole slots, and `hash(key) % slots` never changes, because the number of slots never changes.
+Real systems combine them. **Hash into many fixed slots, then a small directory from slot to node.** A slot is a numbered group of keys that always stays together. Redis Cluster has 16,384 slots. Many sharded SQL systems use a few thousand logical shards. Moving data then means moving whole slots, and `hash(key) % slots` never changes, because the number of slots never changes.
 
 ```graph
 node Key 0 0
@@ -1361,7 +1434,7 @@ Directory -> Node B: owner is B
 > Choose the number of slots once and large, for example 4,096. With 4 nodes each has 1,024 slots, with 32 nodes 128. Changing the number later means moving nearly everything.
 
 ## Ring or rendezvous?
-The ring with virtual nodes is explained in "Consistent hashing, leader election and consensus" in System Design Fundamentals. **Rendezvous hashing** (highest random weight) needs no ring: give every node a score for the key and take the highest.
+The ring with virtual nodes is explained in "Consistent hashing, leader election and consensus" in System Design Fundamentals. **Rendezvous hashing** (highest random weight) needs no ring: give every node a score for the key and take the highest. An example: for one key, node A has the score 20, B has 95 and C has 60. So B is the owner, and C holds the second copy. If B dies, C already has the highest score of the rest. The scores of the other nodes do not change, so no other key moves.
 
 ```python
 import hashlib
@@ -1443,12 +1516,18 @@ Catch up: 30-38 repeat the changes since P, lag shrinks
 Compare: 38-45 count and checksum by key range
 Switch: 45-46! writes wait for about a second
 Afterwards: 46-60 A refuses, delete later
+step 15 B receives a snapshot. Users notice nothing, because A still answers everything.
+step 34 During the copy, users have changed data on A. B now repeats these changes, in the same order.
+step 42 Both sides are compared. An error that is found here costs nothing, because A is still the owner.
+step 45 A stops writes to this slot. B applies the last changes, and then the directory changes the owner to B.
+step 46 B is open. If an old router still asks A, A refuses and sends it to the directory for the new owner.
+step 60 Changes flow back to A for some days. So you can still return, if B has a problem.
 ```
 
 1. **Copy** a consistent snapshot from A to B and note the log position.
 2. **Catch up** by applying all changes after that position, until the lag is under a second.
 3. **Verify** with checksums per key range, or by comparing a share of real reads on both.
-4. **Switch.** Block writes for this slot on A, let B apply the last changes, raise the slot's **epoch** in the directory from 7 to 8 with owner B, open B.
+4. **Switch.** Block writes for this slot on A, let B apply the last changes, raise the slot's **epoch** (the number of its ownership, one more with each new owner) in the directory from 7 to 8 with owner B, open B.
 5. **Refuse old routes.** A router with an old directory still asks A. A answers "moved, epoch 8", and the router reloads.
 6. **Keep a way back.** Let changes flow from B to A for some days. Delete on A last.
 
@@ -1479,7 +1558,7 @@ Story: Figma's databases grew almost 100 times from 2020. The team first made ta
 Inside one database, a transaction is easy to use: all or nothing. With two databases, each can commit alone, and one can fail after the other has succeeded. This lesson compares the ways to handle that.
 
 ## Two-phase commit
-**2PC** has a **coordinator** and **participants**. First everyone promises, then everyone acts.
+An example: 100 must go from an account at bank A to an account at bank B. Each bank has its own database. If only one of them commits, money is lost or created. **2PC** solves this with a **coordinator** and **participants**. First everyone promises, then everyone acts.
 
 ```seq
 Coordinator -> Bank A: PREPARE t9: minus 100
@@ -1495,6 +1574,26 @@ Coordinator -> Bank B: COMMIT
 The one important moment is the coordinator's write to its own disk. Before it, the transaction can still be aborted. After it, it **must** be committed, however long it takes.
 
 A "yes" is a hard promise: "I can commit whatever happens, even after a restart, and I will not decide by myself." So the participant keeps its locks until it hears the result.
+
+What if the result does not come? The worst moment for a crash is right after the decision:
+
+```graph
+node Coordinator 0.5 0 server
+node Bank A 0 1 store
+node Bank B 1 1 store
+node Other payment 0 2 server
+Coordinator -> Bank A
+Coordinator -> Bank B
+Other payment -> Bank A
+step The coordinator asks both banks to prepare. Each one checks, locks its row and writes this to disk. | Coordinator -> Bank A: PREPARE minus 100 | Coordinator -> Bank B: PREPARE plus 100 | Bank A: *prepared, row locked | Bank B: *prepared, row locked
+step Both say yes. From now on, neither bank may decide alone. | Bank A -> Coordinator: yes | Bank B -> Coordinator: yes | Coordinator: two yes
+step The coordinator writes its decision to its own disk. The transaction must be committed now. | Coordinator: two yes, *COMMIT on disk
+step It crashes before it can send the decision to anybody. | !Coordinator
+step Bank A may not abort, because B may have committed. It may not commit, because B may have said no. So it waits. | Bank A: prepared, !row locked | Bank B: prepared, !row locked
+step Other payments that need the same row must wait too. One dead machine now blocks healthy ones. | Other payment -> Bank A: change the row | Other payment: !waits
+step The coordinator is back. It finds COMMIT on its disk and sends it. | +Coordinator | Coordinator -> Bank A: COMMIT | Coordinator -> Bank B: COMMIT | Bank A: *committed | Bank B: *committed
+step The locks are gone, and the other payment can go on. | Bank A -> Other payment: OK | Other payment: done
+```
 
 ### A crash at each point
 | Who dies, when | State | What happens |
@@ -1518,7 +1617,7 @@ In PostgreSQL you can see it. `PREPARE TRANSACTION 't9'` survives a restart, kee
 What remains is the delay: at least two round trips plus flushes, with rows locked all the time.
 
 ## Three modern designs in outline
-**Percolator** (Google, 2010; TiDB's model follows it) needs only a store with single-row transactions and a service that gives out timestamps.
+**Percolator** (Google, 2010; TiDB's model follows it) needs only a store with single-row transactions and a service that gives out timestamps. The idea: the decision does not lie with a coordinator, but in one of the changed rows, where everybody can read it.
 
 1. Get `start_ts`. Read from the snapshot at that time.
 2. Lock every row that you will write. One of the locks is the **primary**, the others point to it. If a row is locked or was changed after `start_ts`: abort.
@@ -1539,7 +1638,7 @@ If the client crashes, no coordinator is needed. A reader that meets an old lock
 
 **Spanner** runs 2PC between Paxos groups, and gives each transaction a TrueTime timestamp with commit wait (see the lesson on time). Read-only transactions choose a timestamp and read without locks from any replica that is recent enough.
 
-**Calvin** turns the order round. First all replicas agree on the **order** of whole transactions, through a consensus log. Then every node executes them in this order, deterministically. No commit round is needed, because nobody can decide differently. The price: the complete transaction, with the rows it touches, must be known in advance. A dialogue such as "read, think, write" does not fit.
+**Calvin** turns the order round. First all replicas agree on the **order** of whole transactions, through a consensus log. Then every node executes them in this order, deterministically (the same input always gives the same result). No commit round is needed, because nobody can decide differently. The price: the complete transaction, with the rows it touches, must be known in advance. A dialogue such as "read, think, write" does not fit.
 
 | | 2PC over plain databases | Percolator | Spanner | Calvin |
 |---|---|---|---|---|
@@ -1550,7 +1649,7 @@ If the client crashes, no coordinator is needed. A reader that meets an old lock
 ## When the parts belong to different companies
 A card provider will never take part in your 2PC. Between services, you use **steps with a way back**.
 
-**Saga.** Each step is a local transaction, and each has a compensation. The saga, the outbox table and their SQL are shown in "Saga and outbox, step by step" in Microservices. Here is what to add for a senior answer.
+**Saga.** Each step is a local transaction, and each has a **compensation**, a second transaction that undoes it. An example: reserve the goods, then take the money. If taking the money fails, the compensation gives the goods free again. The saga, the outbox table and their SQL are shown in "Saga and outbox, step by step" in Microservices. Here is what to add for a senior answer.
 
 *It has no isolation.* Others see the state between the steps. The defences:
 
@@ -1707,6 +1806,29 @@ I stopped the process at each point and then ran a retry, the recovery job, and 
 | After the charge | 409, in progress | 200 | 1 |
 | After tx 2 | 200 | 200 | 1 |
 
+Here is the third row of the table, step by step:
+
+```graph
+node Client 0 0 user
+node API 1 0 server
+node Provider 2 0 credit-card
+node Database 1 1 store
+node Recovery job 2 1 server
+Client -> API
+API -> Provider
+API -> Database
+Recovery job -> Database
+Recovery job -> Provider
+step The client sends its key k1. The API saves a row before it calls anybody, so a crash will leave a trace. | Client -> API: pay 500, key k1 | API -> Database: insert k1 | Database: *k1 STARTED
+step The API calls the provider with a key made from k1. The provider charges the card. | API -> Provider: charge, key 7:k1 | Provider: *7:k1 charged
+step The API crashes before it can save the result. The client gets no answer and does not know what happened. | !API | Client: !unknown
+step The client tries again with the same key. A new API process finds the row and does not charge a second time. | +API | Client -> API: pay 500, key k1 | Database -> API: k1 STARTED | API -> Client: 409 | Client: in progress
+step The recovery job looks for rows that have been STARTED for more than a minute. It finds k1. | Database -> Recovery job: k1 STARTED | Recovery job: k1
+step It sends the charge again with the same key. The provider knows this key and charges nothing. | Recovery job -> Provider: charge, key 7:k1 | Provider -> Recovery job: already charged
+step The job saves the result. | Recovery job -> Database: DONE | Database: *k1 DONE | Recovery job: -
+step The next try of the client gets the saved answer. Two calls reached the provider, but there is one charge. | Client -> API: pay 500, key k1 | Database -> API: k1 DONE | API -> Client: 200 | Client: *paid
+```
+
 A **split** between API and provider looks like "after tx 1": the row stays `STARTED`, the client hears 409 or "pending", and the job settles it later.
 
 **If the provider has no idempotency key**, look for a way to ask: "is there a charge with my reference 7:k1?" Ask before you repeat. If it offers neither, a gap remains that no code can close. Then send at most once, and compare the lists every day.
@@ -1742,7 +1864,7 @@ Story: Segment found that about 0.6% of the events arriving within four weeks we
 ```
 
 @@lesson Logs and queues inside: Kafka, RabbitMQ, SQS
-Topics, partitions, offsets and lag are introduced in "Kafka from the inside" in Microservices. Here we open the broker: files, replication, and what is lost when. The defaults are those of Kafka 4.4.
+Topics, partitions, offsets and lag are introduced in "Kafka from the inside" in Microservices. In short: a **topic** is a named stream of records, cut into **partitions**. Each partition is a log, and the **offset** is the number of a record in it. Here we open the broker: files, replication, and what is lost when. The defaults are those of Kafka 4.4.
 
 ## A partition is a folder
 ```tree
@@ -1794,7 +1916,29 @@ Readable: *0, *1, *2, *3, *4
 
 Three replicas in the ISR, the smallest has 5 records: HW = 5, readable are 0 to 4. Now follower 2 hangs. For up to 30 s nothing moves: records 5 to 7 wait, and so do producers with `acks=all`. (A broker that is really dead is noticed sooner, after its 9 s session.) Then the ISR shrinks to two, HW becomes 7, and work goes on.
 
-Why may consumers not read record 7 early? Because the leader might die. Follower 1 does not have it, and the consumer would have seen something that never existed.
+Why may consumers not read record 7 early? Because the leader might die. Follower 1 does not have it, and the consumer would have seen something that never existed. The same story step by step:
+
+```graph
+node Consumer 0 0 user
+node Leader 1 0 server
+node Follower 1 0 1 server
+node Follower 2 1 1 server
+Leader -> Consumer
+Leader -> Follower 1
+Leader -> Follower 2
+Follower 1 -> Consumer
+start Leader: has 0 to 7
+start Follower 1: has 0 to 6
+start Follower 2: has 0 to 4
+step Follower 2 has the fewest records, 0 to 4. All three replicas have these, so the consumer may read them. | *Follower 2 | Leader -> Consumer: 0 to 4 | Consumer: read 0 to 4
+step Follower 2 hangs. Records 5 to 7 must wait, because it still counts as in sync. | !Follower 2
+step After 30 s, the leader takes it out of the ISR. Now the slowest in-sync replica is Follower 1, with 0 to 6. | Follower 2: has 0 to 4, !not in the ISR | *Follower 1
+step So the consumer may read up to record 6. Record 7 exists only on the leader and stays hidden. | Leader -> Consumer: 5 and 6 | Consumer: read 0 to 6
+step The leader crashes before anybody has copied record 7. | !Leader
+step Follower 1 becomes the new leader. It has everything that the consumer has seen. Record 7 is lost, but nobody read it. | Follower 1: *new leader, has 0 to 6 | *Consumer
+```
+
+The producer's setting **`acks`** says how many copies must exist before the broker confirms a write: `0` means no confirmation at all, `1` means the leader alone, and `all` means every replica in the ISR.
 
 | `acks` | Leader crashes right after the ack | Network split |
 |---|---|---|
@@ -1814,7 +1958,7 @@ Since Kafka 4.0 there is no ZooKeeper. A few **controllers** (usually 3 or 5) ru
 Note the split of work: **consensus only for the small metadata, a cheaper method (ISR) for the large data**. With ISR, 3 copies survive 2 failures if you allow it; a majority protocol needs 5 copies for that. The price is that one slow replica delays writes until it is removed.
 
 ## Idempotent producer and transactions
-**Problem:** the ack is lost and the producer sends the batch again. **Solution:** the producer has an ID (PID) and numbers its batches per partition.
+**Problem:** the ack is lost and the producer sends the batch again. **Solution:** the producer has an ID (PID, here "producer ID", not a process number) and numbers its records per partition.
 
 ```seq
 Producer -> Broker: PID 7, sequence 0 to 9
@@ -1849,7 +1993,7 @@ Each group has a coordinator, one of the brokers. When members come or go, the p
 | Event | What happens |
 |---|---|
 | A consumer crashes | No heartbeats: after the session timeout its partitions go to others. They start at the last **committed** offset, so some records come twice |
-| It is alive but slow | No `poll` for 5 minutes: removed. When it later commits, the commit is refused, because its generation is old. Fencing again |
+| It is alive but slow | No `poll` for 5 minutes: removed. When it later commits, the commit is refused, because its generation (a number that grows with each rebalance) is old. Fencing again |
 | The coordinator dies | Another broker takes over and reads the offsets topic |
 | Split between consumer and broker | Like a crash. The consumer may still be working: **two workers for a short time** |
 
@@ -1921,7 +2065,7 @@ A **load balancer** gives each request to one of many equal servers. It decides 
 | Can | Any protocol | Route by path, retry, add headers, limit |
 | Example | Linux IPVS, AWS NLB, Katran | nginx, HAProxy, Envoy, AWS ALB |
 
-Large sites stack them: anycast, then L4, then L7.
+Large sites stack them: anycast (several places share one IP address, see below), then L4, then L7.
 
 ```graph
 node Client 0 1 user
@@ -1995,7 +2139,7 @@ And a limit: if more than about half seem ill, send to all again. Envoy calls it
 ## Coming and going without errors
 ```timeline
 unit s
-Old server: 0-10 takes all; 10-15 not ready, still serves; 15-40 finishes the open ones; 40-42 ends
+Old server: 0-10 serves; 10-15 not ready, still serves; 15-40 finishes the open ones; 40-42 ends
 New server: 0-8 starts; 8-30 share grows slowly; 30-42 full share
 ```
 
@@ -2028,7 +2172,7 @@ It shows as rare 502s at quiet times, and the app has no log line. The rule: **t
 |---|---|---|
 | One L7 node | Its open requests break | Clients retry idempotent requests |
 | All of one L4 pair | The address is silent | A shared address that another node takes over (VRRP), or several active nodes among which the routers divide the connections (ECMP) |
-| The control plane | No changes any more, but the **last configuration works** | Data plane and control plane apart. Never delete the list because the source is silent |
+| The control plane (the part that hands out server lists and settings) | No changes any more, but the **last configuration works** | Keep it apart from the data plane, the part that forwards the requests. Never delete the list because the source is silent |
 | Split between balancer and half of the servers | Half looks dead | The rest must carry it, or shed load |
 
 ## Service discovery and mesh
@@ -2098,7 +2242,7 @@ rate = 42 x (60 - 15) / 60 + 18 = 42 x 0.75 + 18 = 49.5   -> just allowed
 It is an estimate, because it assumes that the 42 were spread evenly. Cloudflare measured it on 400 million requests from 270,000 sources: 0.003% were wrongly allowed or refused.
 
 ### Token bucket, traced
-Size 5, refill 2 per second, full at the start:
+Imagine a bucket with room for 5 tokens. Two new ones fall in per second, and when it is full, the rest is lost. Each request takes one token out. If the bucket is empty, the request is refused. So a caller who was quiet may send 5 at once, but in the long run only 2 per second. Full at the start:
 
 | Time | Event | Tokens before | Decision | Tokens after |
 |---|---|---|---|---|
@@ -2160,7 +2304,7 @@ A **pipeline** is not enough: it sends commands together, but others can run in 
 | Failure | Effect | Answer |
 |---|---|---|
 | Redis is slow | Each request waits for the limiter | A timeout of about 10 to 20 ms, then decide without it |
-| Redis is down | No shared count | **Fail open** with a local emergency limit for normal APIs. **Fail closed** for login and one-time codes |
+| Redis is down | No shared count | **Fail open** (let requests pass) with a local emergency limit for normal APIs. **Fail closed** (refuse) for login and one-time codes |
 | Redis fails over | The last counts are missing | Some requests too many for a moment. Accept it |
 | Split: half the gateways cannot reach it | These use the local limit | The total may reach about double. Plan for it |
 | Gateway crashes after the script | A token is spent, no request happened | Harmless |
@@ -2190,7 +2334,7 @@ Story: Cloudflare compared the methods for its network. A fixed window lets burs
 Timeouts, backoff, the breaker states and bulkheads are introduced in "Resilience patterns" in Microservices. This lesson does the arithmetic: how a small fault becomes an outage that does not end, and which defence breaks which loop.
 
 ## Retry amplification
-If each of L layers tries up to A times and the lowest one always fails, one click makes A^L calls. Three layers with three attempts: 27. Amazon's example has five layers and gives 3^5 = 243.
+The app calls the gateway, the gateway calls the order service, and that calls the database. Suppose the database always fails, and each of the three callers tries 3 times. The order service makes 3 calls. The gateway lets it do this 3 times, and the app starts everything 3 times. That is 3 x 3 x 3 = 27 database calls for one click. In general, L layers with A attempts make A^L calls. Amazon's example has five layers and gives 3^5 = 243.
 
 It is less dramatic while only some calls fail. With three layers of three attempts, calculated:
 
@@ -2261,12 +2405,20 @@ One server handles 100 requests per second. The normal load is 80. In second 10 
 Without retries the server needs some 20 seconds to work off the queue. With retries it **never** comes back. The clients now send 240 per second instead of 80, the queue grows, and each request is older than 2 s when its turn comes. The server is 100% busy and 0% useful.
 
 ```graph
-node Queue is long 0 0 bad
-node Answers too late 2 0
-node Clients retry 1 1
-Queue is long -> Answers too late: over 2 s
-Answers too late -> Clients retry: give up
-Clients retry -> Queue is long: 240 instead of 80 per s
+node Clients 0 0 users
+node Queue 1 0 queue
+node Server 0.5 1 server
+Clients -> Queue
+Queue -> Server
+Server -> Clients
+step Normal. 80 requests arrive per second, and the server can do 100. Nobody waits long. | Clients -> Queue: 80 per s | Queue -> Server: 80 per s | Server -> Clients: 80 answers
+step The trigger: 400 extra requests, once. After this second, 380 are waiting. That is almost 4 seconds of work. | Clients -> Queue: 80 + 400 extra | Queue: *380 waiting
+step Most clients give up after 2 s. The server does not notice it, and their requests stay in the queue. | Clients: !gave up | Queue: !old ones
+step The clients try again, up to 3 times. Now 240 requests arrive per second instead of 80. The queue grows. | Clients -> Queue: 240 per s | Clients: !retry | Queue: !old ones, !and repeats
+step The server works all the time, but each request is older than 2 s when its turn comes. No answer is useful. | Queue -> Server: 100 per s | Server -x Clients: too late | Server: !100% busy, !0 useful
+step The extra requests are long gone, but the retries keep the queue full. At second 89, it is still the same. | *Queue | *Clients
+step The same spike with one change: the server drops every request that has expired. That costs almost no time. | Clients: - | Clients -> Queue: 80 + 400 extra | Queue: ~expired: dropped, *fresh ones | Server: *drops expired
+step It works only on requests that somebody waits for. The answers are in time, and the retries stop. | Queue -> Server: fresh ones | Server -> Clients: 80 answers | Queue: - | Server: *only useful work
 ```
 
 Look at the third column: the only change is one `if` in the server, "drop what nobody waits for". That breaks the loop.
@@ -2290,7 +2442,7 @@ Look at the third column: the only change is one `if` in the server, "drop what 
 p = max(0, (requests - 2 x accepts) / (requests + 1))
 ```
 
-With 1,000 requests and 300 accepted: (1000 - 600) / 1001 = 40%. The server is spared even the work of refusing.
+As long as at least half of the requests are accepted, the result is 0, and the client refuses nothing. With 1,000 requests and 300 accepted: (1000 - 600) / 1001 = 40%. The server is spared even the work of refusing.
 
 ## Circuit breaker: the questions behind the picture
 - **What is counted?** The error *rate* over a window with a minimum number of calls. One error of one call is not 100%.
@@ -2302,7 +2454,7 @@ With 1,000 requests and 300 accepted: (1000 - 600) / 1001 = 40%. The server is s
 A breaker adds a second mode to your system, seldom tested. Many teams at large companies prefer retry budgets, which act smoothly. Know both.
 
 ## Bulkheads, sized with Little's law
-Requests in progress = rate × time. Recommendations get 50 calls per second at 40 ms: 2 threads are busy on average. When they slow down to 5 s, they would need 250. With an own pool of 10, the eleventh call fails at once, and checkout notices nothing.
+A **bulkhead** gives each target its own small pool of threads, so that one slow target cannot use up all of them. How big must the pool be? Requests in progress = rate × time. Recommendations get 50 calls per second at 40 ms: 2 threads are busy on average. When they slow down to 5 s, they would need 250. With an own pool of 10, the eleventh call fails at once, and checkout notices nothing.
 
 | Runtime | Bulkhead |
 |---|---|
@@ -2365,6 +2517,8 @@ No product removes this. A write that must be safe in two regions takes at least
 ## RPO and RTO
 - **RPO** (recovery point objective): how much data may be lost, measured in time.
 - **RTO** (recovery time objective): how long the service may be down.
+
+An example: the last copied write is from 11:58, the region dies at 12:00, and the service is back at 12:30. Two minutes of data are lost, and users waited 30 minutes. RPO and RTO are the limits that you promise for these two numbers.
 
 | Design | RPO | RTO | Cost |
 |---|---|---|---|
@@ -2542,10 +2696,25 @@ S3 -> Index: needs
 ## 3. Facebook, 4 October 2021: a health check that removed the whole company
 **Trigger.** A command that was meant to measure the capacity of the backbone took down **all** backbone connections. A checking tool should have stopped it, but had a bug.
 
-**Mechanism.** The DNS servers stand in small sites near the users. If they cannot reach the data centres, they consider themselves unhealthy and withdraw their BGP routes. That is sensible when *one* site is ill. Now all lost the connection at once, and all withdrew. The DNS servers were running, but nobody in the world could find them.
+**Mechanism.** The DNS servers stand in small sites near the users. If they cannot reach the data centres, they consider themselves unhealthy and withdraw their BGP routes, the announcements that tell the internet how to reach them. That is sensible when *one* site is ill. Two sites are enough to see the problem:
 
-```flow
-Backbone gone > Every DNS site feels unhealthy > All withdraw their routes > No DNS > No service and no internal tools
+```graph
+node Users 0.5 0 users
+node DNS site 1 0 1 server
+node DNS site 2 1 1 server
+node Data centres 0.5 2 building-2
+Users -> DNS site 1
+Users -> DNS site 2
+DNS site 1 -> Data centres
+DNS site 2 -> Data centres
+start DNS site 1: route announced
+start DNS site 2: route announced
+step Normal. Each DNS site can reach the data centres, so it announces its route and answers users. | DNS site 1 -> Data centres: check | DNS site 2 -> Data centres: check | Users -> DNS site 1: find the site
+step What the check is made for: one site loses its line. It withdraws its route, and users go to another site. | DNS site 1 -x Data centres: check | DNS site 1: !route withdrawn | Users -> DNS site 2: find the site
+step The line works again, and the route is back. Nobody noticed anything. | DNS site 1 -> Data centres: check | DNS site 1: route announced
+step Now a command takes down the whole backbone. No DNS site can reach the data centres. | Data centres: !backbone down | DNS site 1 -x Data centres: check | DNS site 2 -x Data centres: check
+step Each site does the same sensible thing, and together it is a disaster: all routes disappear at once. | DNS site 1: !route withdrawn | DNS site 2: !route withdrawn
+step The DNS servers still run, but nobody can find them. No DNS means no service, and no internal tools either. | Users -x DNS site 1: find the site | Users -x DNS site 2: find the site | Users: !nothing works
 ```
 
 **Why the defences failed.** The normal access and the emergency network were both down, and the internal tools needed the same DNS. Engineers had to go into the buildings, which are protected against exactly that. Coming back had its own risk: power use had dropped by tens of megawatts per data centre, so services were returned step by step.
@@ -2555,7 +2724,7 @@ Backbone gone > Every DNS site feels unhealthy > All withdraw their routes > No 
 ## 4. Roblox, October 2021: one cluster for everything
 **Trigger.** A new streaming feature in Consul was switched on for the traffic routing service, just as the number of nodes was raised by half.
 
-**Mechanism.** Two faults together. Under very high read **and** write load, streaming made many threads fight for one Go channel, which blocked writes. And the store of the Raft log, BoltDB, had a file of 4.2 GB with only 489 MB of real data. The list of free pages was 7.8 MB, and it was written again with **every** append, although that append was 16 kB or less.
+**Mechanism.** Two faults together. Under very high read **and** write load, streaming made many threads fight for one Go channel (a queue between threads), which blocked writes. And the store of the Raft log, BoltDB, had a file of 4.2 GB with only 489 MB of real data. The list of free pages was 7.8 MB, and it was written again with **every** append, although that append was 16 kB or less.
 
 ```bars
 log
@@ -2638,7 +2807,7 @@ Story: Amazon's report on October 2025 explains that the check for a newer plan 
 Both designs exist in a shorter form in Case Studies ("Payment system and wallet with a ledger", "Chat application"). There the subject is the features. Here we take the drawing and stop at **every arrow**: slow, crashed, cut off, done twice.
 
 ## Design A: a payment service for shops
-**Requirements.** Shops call `POST /payments`. We charge the card through a provider, write a ledger, and tell the shop by webhook. Never charge twice, never lose a payment, always be able to explain. A second provider takes over if the first fails.
+**Requirements.** Shops call `POST /payments`. We charge the card through a provider, write a ledger (a list of all movements of money), and tell the shop by webhook (a call from us to the shop's server). Never charge twice, never lose a payment, always be able to explain. A second provider takes over if the first fails.
 
 **Estimate.** 20 million payments a day.
 

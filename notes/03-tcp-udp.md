@@ -1,6 +1,8 @@
 # TCP and UDP
 > Handshake, reliability, flow and congestion control, connection states and production problems.
 @@lesson TCP or UDP?
+A contract that you send must arrive complete and in order. That is a job for **TCP**. In a voice call, a sound that arrives half a second late is useless. That is a job for **UDP**. Both carry data between two programs, but they promise different things:
+
 | | TCP | UDP |
 |---|---|---|
 | Connection | Yes, handshake first | No |
@@ -46,6 +48,8 @@ Story: Discord wrote in 2018 that it served more than 2.6 million concurrent voi
 
 @@lesson Opening and closing a connection
 ## Three-way handshake
+Before data can flow, both sides open a connection. **SYN** means "I want to connect", and **ACK** means "I have received this". TCP numbers every byte, and each side chooses its own starting number, here `x` and `y`. An ACK names the next number that is expected:
+
 ```seq
 Client -> Server: SYN, seq=x
 Server --> Client: SYN-ACK, seq=y, ack=x+1
@@ -58,6 +62,8 @@ note: Connection established, data can flow
 The handshake costs **one round trip** before the client can send data. At 150 ms across an ocean this matters, which is why connections are reused.
 
 ## Closing
+**FIN** means "I have no more data to send":
+
 ```seq
 Client -> Server: FIN
 Server --> Client: ACK
@@ -89,7 +95,7 @@ Fix: Find the code path that does not call `close()`, usually an early return or
 
 @@lesson Reliability, flow control and congestion control
 ## Reliability
-- Every byte has a **sequence number**. The receiver returns the number of the next byte it expects.
+- Every byte has a **sequence number**. The receiver returns the number of the next byte it expects. For example, `ack=1001` means "I have everything up to byte 1000".
 - If no ACK arrives before the **retransmission timeout**, the data is sent again.
 - **Fast retransmit**: if a part is missing and later data arrives, the receiver repeats its last ACK. Three such **duplicate ACKs** signal a loss without waiting for the timer.
 - **SACK** lets the receiver say exactly which ranges arrived.
@@ -98,9 +104,9 @@ Fix: Find the code path that does not call `close()`, usually an early return or
 The receiver advertises a **window**: how much buffer it has free. If the application reads slowly the window shrinks, possibly to zero, and the sender pauses.
 
 ## Congestion control protects the network
-The sender keeps a **congestion window (cwnd)**.
+Nobody tells the sender how busy the path is, so it must find out by trying. It keeps a **congestion window (cwnd)**, the amount of data that may be on the way without an ACK.
 
-1. **Slow start**: begin small (commonly 10 segments, which are TCP packets, about 14 KB) and double each round trip.
+1. **Slow start**: begin small (commonly 10 segments, which are TCP packets, about 14 KB) and double each round trip: 10, 20, 40, 80.
 2. **Congestion avoidance**: past a threshold, grow gently.
 3. **On loss**: reduce the window. After a timeout, start again from very small.
 
@@ -126,7 +132,7 @@ A full receive buffer means that the **application** is slow. A full router queu
 
 
 ## Why this matters to you
-- Throughput is at most **window / round-trip time**. A 64 KB window over 100 ms gives about 5 Mbit/s, however fast the link is.
+- Throughput is at most **window / round-trip time**, because the sender must then wait for an ACK. A 64 KB window over 100 ms gives 640 KB/s, about 5 Mbit/s, however fast the link is.
 - A new connection is slow at first, so reusing warm connections helps twice.
 - Keeping the first critical response under about 14 KB lets it arrive in the first round trip of data.
 
@@ -139,23 +145,28 @@ Story: In 2018 Spotify sent the audio of a random group of users with BBR instea
 
 @@lesson TCP problems in production
 ## Head-of-line blocking
-TCP delivers bytes in order. If one packet is lost, everything behind it waits, even when it belongs to a different HTTP/2 stream. **QUIC** fixes this with independent streams over UDP.
+TCP delivers bytes in order. If one packet is lost, everything behind it waits. HTTP/2 suffers from this, because it sends many requests over one TCP connection, each as its own **stream**. A lost packet of one stream stops all the others too. **QUIC** fixes this with independent streams over UDP.
 
 ## Nagle and delayed ACK
 **Nagle's algorithm** holds small writes until earlier data is acknowledged. **Delayed ACK** makes the receiver wait before acknowledging. Together they can add around 40 ms to small request and reply traffic. Latency-sensitive apps set `TCP_NODELAY`.
 
-Example: the client writes a small header, then a small body, in two calls. The header is already sent at time 0.
+Example: the client writes a small header, then a small body, in two calls. A packet needs 10 ms for one way, and the server delays its ACK by 40 ms:
 
 ```timeline
 unit ms
-Client: 0-40! body waits for the ACK; 40-60 body sent
-Server: 0-40! delays the ACK; 60-80 can answer now
+Client: 0-60! holds the body back; 60-70 body travels
+Server: 0-10 header travels; 10-50! delays the ACK; 50-60 ACK travels; 70-80 can answer
+step 0 The header leaves at once. The body is ready too, but Nagle keeps it until the header is confirmed.
+step 10 The header arrives. The server cannot answer without the body, and it waits before it sends an ACK.
+step 50 The ACK timer ends after 40 ms. In all this time the network was idle.
+step 60 The ACK reaches the client. Only now Nagle lets the body go.
+step 70 The server has the whole request. Without the two waits it would have been complete after about 10 ms.
 ```
 
-Both sides wait for each other, although the network is idle. Writing header and body in **one** call also avoids it.
+Both sides wait for each other, although the network is idle. The body is 60 ms late: 40 ms for the delayed ACK, and 20 ms for the round trip that Nagle waits for. `TCP_NODELAY` turns Nagle off. Writing header and body in **one** call also avoids the wait.
 
 ## Keepalive and idle timeouts
-Firewalls and load balancers silently drop idle connections. A pool may then hand out a dead connection and the first request fails. Fixes:
+Firewalls and load balancers silently drop idle connections. A connection pool, which keeps open connections for the next request, may then hand out a dead one, and the first request fails. Fixes:
 
 - Make the pool's idle timeout **shorter** than the load balancer's.
 - Make the backend's keep-alive timeout **longer** than the load balancer's, or the balancer may reuse a connection the backend is closing (seen as random 502s).
@@ -184,22 +195,29 @@ Always set both:
 With no timeout, one slow dependency can hold every thread and take down the caller.
 
 ## Ephemeral port exhaustion
-Each outgoing connection to the same destination needs a local port. Linux offers about 28,000 by default, and TIME_WAIT holds each for 60 seconds. That allows only about 470 new connections per second to one destination. Pooling solves it.
+Each outgoing connection to the same destination needs its own local port, a temporary number called an **ephemeral port**. Linux offers about 28,000 by default, and TIME_WAIT holds each for 60 seconds after the close. 28,000 / 60 allows only about 470 new connections per second to one destination. Pooling solves it, because it reuses connections.
 
 ## The accept backlog
-Completed handshakes wait in a queue until the app calls `accept()`. If the app is too slow the queue overflows and clients see timeouts. Check with `ss -ltn`: for listening sockets, `Recv-Q` is the current queue and `Send-Q` is the limit.
+Completed handshakes wait in a queue until the app calls `accept()`. If the app is too slow the queue overflows and clients see timeouts:
 
 ```graph
-node Client 0 0 user
+node Clients 0 0 users
 node SYN queue 1 0 queue
-node Accept queue 2 0 queue
-node App 3 0
-Client -> SYN queue: SYN
-SYN queue -> Accept queue: final ACK
-Accept queue -> App: accept()
+node Accept queue 1 1 queue
+node App 0 1 server
+Clients -> SYN queue
+SYN queue -> Accept queue
+Accept queue -> App
+step Client A sends a SYN. The kernel notes it in the SYN queue, because the handshake is not finished yet. | Clients -> SYN queue: SYN of A | SYN queue: A
+step The final ACK of A arrives. The connection is complete and moves to the accept queue. | SYN queue -> Accept queue: A | SYN queue: - | Accept queue: A
+step The app calls accept() and gets A. The queue is empty again. | Accept queue -> App: A | Accept queue: - | App: A
+step The work for A takes long. B, C and D finish their handshakes and wait. In this example, the queue is now full. | App: !A, slow work | Accept queue: !B, !C, !D
+step E sends a SYN. There is no place for it, so the kernel drops it and sends no error. | Clients -x SYN queue: SYN of E
+step The app is ready and accepts B. One place is free now, but E does not know that. | Accept queue -> App: B | App: B | Accept queue: C, D
+step E's timer ends after about one second, and it tries again. Now it works, but the user saw a long delay. | Clients -> SYN queue: SYN of E again | SYN queue: E
 ```
 
-The limit is the smaller of the number passed to `listen()` and the kernel setting `net.core.somaxconn`. Raising it helps with a short burst. It does not help if the app is always too slow.
+Check with `ss -ltn`: for listening sockets, `Recv-Q` is the current queue and `Send-Q` is the limit. The limit is the smaller of the number passed to `listen()` and the kernel setting `net.core.somaxconn`. Raising it helps with a short burst. It does not help if the app is always too slow.
 
 ```real
 Where: A hospital booking page keeps ten open connections to its database. At night nobody books, so the connections are silent for hours. A firewall between the two forgets silent connections after some minutes and tells nobody.
@@ -405,15 +423,20 @@ client got: echo one
 client got: echo two
 ```
 
-Read the decoder slowly, because it is the part to remember:
+Read the decoder slowly, because it is the part to remember. This is its buffer `buf` on the server:
 
 ```cells
-All bytes: *0, *0, *0, *3, o, n, e, *0, *0, *0, *3, t, w, o
-First read: *0, *0, *0, *3, o
-Second read: n, e, *0, *0, *0, *3, t, w, o
+After read 1: *0, *0, *0, *3, o
+After read 2: *0, *0, *0, *3, o, n, e, *0, *0, *0, *3, t, w, o
+"one" handed over: *0, *0, *0, *3, t, w, o
+"two" handed over: empty
+step Five bytes have arrived. The prefix says that 3 bytes must follow, but only 1 is here. So the decoder waits.
+step The second read is added to the end. Now all 3 bytes of the first message are here, and more.
+step The decoder hands over "one" and removes its 7 bytes. The next prefix is now at the front.
+step The loop finds a second complete message and hands over "two". Without the loop it would stay in the buffer.
 ```
 
-The highlighted bytes are length prefixes. After the first read, the decoder knows that 3 bytes must follow and has only 1, so it waits.
+The highlighted bytes are length prefixes. In words, the decoder does this:
 
 1. Add the new bytes to a buffer.
 2. If fewer than 4 bytes are present, wait.
@@ -516,6 +539,11 @@ ACK 2001, window 4000: 1, 2, *3, *4, *5, *6, 7, 8, 9
 ACK 4001, window 2000: 1, 2, 3, 4, *5, *6, 7, 8, 9
 ACK 6001, window 0: 1, 2, 3, 4, 5, 6, 7, 8, 9
 ACK 6001, window 3000: 1, 2, 3, 4, 5, 6, *7, *8, *9
+step The receiver has space for 4,000 bytes. The sender sends segments 1 to 4 and must stop.
+step Segments 1 and 2 have arrived, and the app has read them. The window slides, so 5 and 6 may leave.
+step Segments 3 and 4 arrive, but the app is busy. They fill half of the buffer. 5 and 6 are on the way, and nothing new may leave.
+step Segments 5 and 6 arrive, and nobody has read 3 to 6. The buffer is full, so the window is 0 and the sender stops.
+step The app reads 3,000 bytes. The receiver reports the free space, and segments 7 to 9 may leave.
 ```
 
 The window slides right as data is acknowledged **and** read. At zero window the sender sends small **window probes** now and then. Without them, a lost window update would leave both sides waiting forever.
@@ -571,6 +599,26 @@ CLOSE_WAIT > LAST_ACK > CLOSED
 ```
 
 The eleventh state is **CLOSING**. It appears when both sides send FIN at the same moment.
+
+Here are both paths together, for one connection from start to end:
+
+```graph
+node Client 0 0 laptop
+node Server 1 0 server
+Client -> Server
+start Client: CLOSED
+start Server: LISTEN
+step The client program calls connect(). The kernel sends a SYN and waits for an answer. | Client -> Server: SYN | Client: *SYN_SENT
+step The server's kernel answers. It now waits for the last message of the handshake. | Server -> Client: SYN-ACK | Server: *SYN_RECEIVED
+step The client confirms. Both sides are connected, and data can flow. | Client -> Server: ACK | Client: *ESTABLISHED | Server: *ESTABLISHED
+step The client has finished and calls close(). Its FIN says "I send no more". | Client -> Server: FIN | Client: *FIN_WAIT_1
+step The server's kernel confirms at once. But its program must call close() too, and the kernel cannot do that for it. | Server -> Client: ACK | Server: !CLOSE_WAIT | Client: *FIN_WAIT_2
+step The server program calls close(). If it forgets this, the connection stays in CLOSE_WAIT. | Server -> Client: FIN | Server: *LAST_ACK
+step The client confirms, and the server is done. The client waits, because this last ACK could get lost. | Client -> Server: ACK | Server: CLOSED | Client: *TIME_WAIT
+step After 60 seconds on Linux, the client side is closed as well. | Client: CLOSED
+```
+
+The boxes show the state of this one connection. The listening socket of the server stays in LISTEN all the time, ready for the next client.
 
 ## The whole machine in one picture
 The label shows what happens, and after the slash what is sent. The left side closes first. The right side is told about it.
@@ -703,7 +751,21 @@ note: Server checks C, then creates the connection
 
 A fake address never sees the SYN-ACK, so it cannot send a valid ACK. The cost: few bits are available, so options such as window scaling can be lost unless timestamps carry them. On Linux the usual setting `net.ipv4.tcp_syncookies=1` uses cookies only when the queue overflows. Very large attacks fill the network link itself, so they must be stopped earlier, by a CDN or a DDoS protection service.
 
-UDP has a related problem, **amplification**. The attacker sends a small query with the victim's address as the source, and a public server sends a large answer to the victim.
+UDP has a related problem, **amplification**. The attacker sends a small query with the victim's address as the source, and a public server sends a large answer to the victim:
+
+```graph
+node Victim 0 0 server
+node Public server 1 0 server
+node Attacker 1 1 user-x
+Victim -> Public server
+Attacker -> Public server
+step Normal use: a machine sends a small question, for example to an open DNS server. | Victim -> Public server: question
+step The server sends the answer to the source address of the packet. | Public server -> Victim: answer
+step The attacker sends a question too, but writes the address of the victim as the source. | Attacker -> Public server: question | Public server: !from: victim
+step UDP has no handshake, so the server cannot notice the lie. It sends a large answer to the victim. | Public server -> Victim: large answer | Victim: !large answer
+step The attacker repeats this with many servers. Small questions become a flood that fills the victim's line. | Attacker -> Public server: many questions | !Victim
+step One cure is at the attacker's provider: it drops packets whose source address does not belong to its network. | Attacker -x Public server: question | +Victim | Victim: - | Public server: -
+```
 
 ## Counting states with ss
 ```bash
@@ -835,6 +897,9 @@ HTTP/2 file C: 0-100! has arrived, but is held back
 HTTP/3 file A: 0-100! waits for the resend
 HTTP/3 file B: 0-20 delivered
 HTTP/3 file C: 0-20 delivered
+step 0 Three files are on the way. In both cases, one packet of file A is lost.
+step 20 B and C are complete on the machine. QUIC gives them to the browser. TCP holds them back because of the gap in A.
+step 100 The missing packet arrives again. Only now does TCP hand over all three files.
 ```
 
 Order **inside** one stream is still kept. If one packet carried data of several streams, all of those wait.
@@ -842,7 +907,29 @@ Order **inside** one stream is still kept. If one packet carried data of several
 ## Connection IDs
 A TCP connection is tied to IP addresses and ports. When a phone moves from Wi-Fi to mobile data its address changes, so the TCP connection dies. QUIC names a connection with a **connection ID**. After checking that the client really owns the new address, the server continues the same connection. This also helps when a NAT changes the port.
 
-**A trap for load balancers.** A classic layer 4 balancer chooses the server by a hash of addresses and ports. After a change of network the hash gives a **different** server, which does not know the connection. The new server cannot decrypt the packet, and may answer with a *stateless reset*, which ends the connection. To keep the promise of QUIC, the balancer must read the connection ID, and the servers must write their own number into the IDs that they give out. The same is true on one machine with several worker processes: the kernel's `SO_REUSEPORT` hash does not know connection IDs, so a program must steer the packets. Check this before you list "survives a network change" as a benefit in a design.
+**A trap for load balancers.** A classic layer 4 balancer chooses the server by a hash of addresses and ports. After a change of network the hash gives a **different** server, which does not know the connection. The new server cannot decrypt the packet, and may answer with a *stateless reset*, which ends the connection. To keep the promise of QUIC, the balancer must read the connection ID, and the servers must write their own number into the IDs that they give out:
+
+```graph
+node Phone 0 0 smartphone
+node Balancer 1 0 shuffle
+node Server 1 0 1 server
+node Server 2 1 1 server
+Phone -> Balancer
+Balancer -> Server 1
+Balancer -> Server 2
+start Phone: Wi-Fi address
+step The phone opens a QUIC connection over Wi-Fi. | Phone -> Balancer: from Wi-Fi
+step The balancer calculates a hash of the addresses and ports, and it points to server 1. This server now knows the connection. | Balancer -> Server 1: packet | Server 1: knows the phone
+step The phone leaves the house. Its next packet comes from a new address. | Phone: *mobile address | Phone -> Balancer: from mobile data
+step The new address gives another hash. The packet goes to server 2, which does not know the connection. | Balancer -> Server 2: packet | Server 2: !unknown packet
+step Server 2 answers with a reset. The connection is lost, although QUIC itself could have kept it. | Server 2 -> Balancer: reset
+step The reset reaches the phone, and the download stops. | Balancer -> Phone: reset | Phone: mobile address, !disconnected
+step Now with a better balancer. Server 1 has put its own number into the connection IDs that the phone uses. | Phone: mobile address, *ID with number 1 | Balancer: *reads the ID | Server 2: -
+step The phone sends from its new address again. The ID is for server 1. | Phone -> Balancer: from mobile data
+step The balancer reads the number and sends the packet to the right server. The download continues. | Balancer -> Server 1: packet
+```
+
+The same problem exists on one machine with several worker processes: the kernel's `SO_REUSEPORT` hash does not know connection IDs, so a program must steer the packets. Check this before you list "survives a network change" as a benefit in a design.
 
 ## Better loss detection
 In TCP, a retransmission uses the same sequence number. When the ACK comes, the sender cannot always tell which copy it confirms. QUIC gives every packet a **new packet number**, even when it carries old data. Round-trip measurements are therefore cleaner.
@@ -896,19 +983,23 @@ Story: Facebook reported in 2020 that more than 75% of its internet traffic used
 "Use a connection pool" is the answer to many TCP questions. The next question is usually "how does it work, and how big should it be?"
 
 ## What a pool does
-A pool keeps finished handshakes ready. A request borrows a connection, uses it and gives it back.
+Opening a connection costs at least one round trip, and more with TLS and a login. So a pool keeps open connections ready. A request borrows a connection, uses it and gives it back. If no connection is free, the pool opens a new one, and this request has to wait for the handshake. But a pool has a maximum size. What happens when it is reached?
 
 ```graph
-node Request 0 0 user
+node Requests 0 0 users
 node Pool 1 0 queue
-node Idle conn 2 0
-node New conn 2 1
-node Database 3 0 store
-Request -> Pool: 1. borrow
-Pool -> Idle conn: 2. one is free
-Pool -> New conn: or open one
-Idle conn -> Database
-New conn -> Database: handshake first
+node Database 1 1 store
+Requests -> Pool
+Pool -> Database
+start Pool: conn 1: free, conn 2: free
+step This pool has two connections at most. Request A borrows one. It is already open, so no handshake is needed. | Requests -> Pool: A | Pool: *conn 1: A, conn 2: free
+step The query of A runs on connection 1. | Pool -> Database: query A | Database: query A
+step The result comes back, and A returns its connection to the pool. | Database -> Pool: rows for A | Database: - | Pool: conn 1: free, conn 2: free
+step Two slow reports, B and C, take both connections. Each one needs some seconds. | Requests -> Pool: B, C | Pool: !conn 1: B, !conn 2: C | Database: !slow B, !slow C
+step Request D arrives. Its query needs only 5 ms, but no connection is free, so it must wait. | Requests -> Pool: D | Pool: !conn 1: B, !conn 2: C, *D waits
+step D looks like a slow query, but the database does not even know that D exists. | *Database
+step B is finished, so D gets connection 1 after seconds of waiting. | Database -> Pool: rows for B | Database: !slow C | Pool: *conn 1: D, !conn 2: C
+step Now the query of D runs for 5 ms. Almost all of its time was the wait in front of the pool. | Pool -> Database: query D | Database: !slow C, query D
 ```
 
 If every connection is busy and the pool is at its maximum, the request **waits**. This wait looks like a slow database, but the database never saw the query. So measure pool wait time separately.
@@ -1084,7 +1175,7 @@ There are two kinds of load test, and they give different answers.
 A closed test also has a hard maximum. 50 users who each wait 100 ms can never send more than 50 / 0.1 = 500 requests per second.
 
 ## Why latency explodes before 100%
-A small simulation: one worker, exactly 10 ms of work for each request, random arrivals. The worker can do 100 requests per second at most. The bars show the 99th percentile:
+A small simulation: one worker, exactly 10 ms of work for each request, random arrivals. The worker can do 100 requests per second at most. The bars show the 99th percentile (p99), the time in which 99 of 100 requests are finished:
 
 ```bars
 log
@@ -1275,6 +1366,10 @@ unit ms
 Packet 3 on the network: 40-135 slow
 Player, 60 ms delay: 100-120! gap
 Player, 100 ms delay: 140-160 ok
+step 40 The microphone side sends packet 3. Both players know at which time it must be played.
+step 100 The player with 60 ms of delay needs packet 3 now. It is still on the way, so there is a gap in the sound.
+step 135 Packet 3 arrives. For the first player it is too late, and it is thrown away.
+step 140 The player with 100 ms of delay needs it only now. The longer wait has saved the packet.
 ```
 
 ## Games: send the state, not the change
@@ -1337,6 +1432,8 @@ Story: Tailscale, which connects private machines, explained in 2020 how it gets
 @@lesson Loss recovery by hand: RTO, SACK, RACK and the tail probe
 A lost packet sends no message. The sender must **decide** that it is lost. It has three tools: evidence from later packets, a short probe timer, and a long timeout. Which one fires decides whether the user waits one extra round trip or a quarter of a second.
 
+In the table, `cwnd` is the **congestion window**: how much data the sender may have on the way without an ACK. **SACK** is a list, sent by the receiver, of the parts that arrived after a gap. After a loss the sender slows down, so a wrong decision costs speed too.
+
 | Tool | Fires when | Typical extra wait | What happens to `cwnd` |
 |---|---|---|---|
 | RACK with SACK | A segment sent later has already arrived | About one round trip | Reduced to about 70% by CUBIC |
@@ -1382,7 +1479,19 @@ I measured this on Linux 6.6. The round trip was 50 ms, and `ss` showed `rto:252
 | 4.3 s | Fourth timeout | 4.0 s | 1 |
 | 8.4 s | Fifth timeout | 8.1 s | 1 |
 
-The doubling explains a strange thing in incidents. If a network is broken for 5 seconds, a connection may not recover at second 5. Its next try may come at second 8.4. New connections already work, while old ones still seem dead.
+The doubling explains a strange thing in incidents. If a network is broken for 5 seconds, a connection may not recover at second 5. Its next try may come at second 8.4. New connections already work, while old ones still seem dead:
+
+```timeline
+unit s
+Network: 0-5! broken; 5-9 works again
+Old connection: 0-1! first tries; 1-2.1! waits 1 s; 2.1-4.3! waits 2 s; 4.3-8.4! waits 4 s; 8.4-9 works
+New connection: 5-9 works at once
+step 1 The second timeout. The copy is lost like the others, so the next timer is twice as long: 1 second.
+step 2.1 The third timeout, and the copy is lost again. The timer grows to 2 seconds.
+step 4.3 The fourth timeout comes shortly before the repair. This copy is lost too, and the timer is now 4 seconds.
+step 5 The network works again. A new connection succeeds at once, but the old one waits for its timer.
+step 8.4 The timer ends, and this copy arrives. The old connection works again, 3.4 seconds after the repair.
+```
 
 ## What SACK really carries
 The ACK number says "I have everything before this byte". SACK is a TCP **option** that adds the ranges that arrived after the hole:
@@ -1453,7 +1562,7 @@ Fix: Set a total time limit on every call and close the connection when it is re
 
 
 @@lesson CUBIC and BBR from the inside
-Both algorithms answer one question for the sender: **how many bytes may be on the way now?** They see the same path and use different evidence. CUBIC waits for a loss. BBR measures speed and delay.
+Both algorithms answer one question for the sender: **how many bytes may be on the way now?** This amount is the **congestion window**, `cwnd`. If it is too small, the link is partly idle. If it is too large, packets pile up in a router and get lost. The two algorithms see the same path and use different evidence. CUBIC waits for a loss. BBR measures speed and delay.
 
 First, the path itself. Between two machines there is one slowest link, and a queue in front of it. Think of a 20 Mbit/s link with a 50 ms round trip. The pipe holds 20,000,000 x 0.05 / 8 = 125,000 bytes, about 86 segments of 1,448 bytes.
 
@@ -1585,7 +1694,7 @@ Story: In 2019 Dropbox compared versions on its edge network. BBR version 2 lost
 
 
 @@lesson The SYN queue and the accept queue, packet by packet
-Between the client's first packet and your `accept()` call, a new connection waits in two places inside the kernel. When either place is full, the server sends **no error**. This is why an overloaded server looks like a broken network.
+A client opens a connection with three messages: its SYN, the server's SYN-ACK, and a final ACK. The kernel handles them. Your program only takes the finished connection with `accept()`. Between the client's first packet and your `accept()` call, a new connection waits in two places inside the kernel. When either place is full, the server sends **no error**. This is why an overloaded server looks like a broken network.
 
 ```flow
 SYN arrives > SYN queue: SYN_RECV > final ACK arrives > accept queue: ESTABLISHED > accept() > your code
@@ -1922,7 +2031,20 @@ port with no listener (Python, C) -> connection refused at once
 address that never answers (same) -> timeout after 1.0 s, the connect limit
 ```
 
-The second line is the important one. With a simple 2-second read timeout, each byte would restart the clock and the call would take 9 seconds. Two things are still outside these limits: the name lookup in Python and Java, and a blocked write in Java.
+The second line is the important one. With a simple 2-second read timeout, each byte would restart the clock and the call would take 9 seconds:
+
+```timeline
+unit s
+Peer: 0-9! one byte every 0.5 s
+Timeout for each read: 0-9! starts again and again
+Total deadline: 0-2 ends the call
+step 0.5 The first byte arrives. The timeout for each read starts again at 2 seconds. The total deadline does not.
+step 1 The next byte, and a new start. This timeout can never end while the peer sends something.
+step 2 The total deadline is reached. The careful client closes the socket and reports an error.
+step 9 The client without a total deadline has its whole answer only now. Its thread was busy for 9 seconds.
+```
+
+Two things are still outside these limits: the name lookup in Python and Java, and a blocked write in Java.
 
 ## What differs between the languages
 | Point | Python | Java | C |

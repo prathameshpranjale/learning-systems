@@ -1,9 +1,10 @@
 // Turns notes/*.md into app/data.js. Run: node tools/build.js
 // Check one file without writing anything: node tools/build.js --check 02-dns.md
+// Show every diagram that plays as text, step by step: node tools/build.js --steps 02-dns.md
 // The concept pages are made by concepts.js. Check one of them: node tools/build.js --concept lru
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), dir = path.join(root, 'notes');
-const only = process.argv[2] === '--check' ? process.argv[3] : null;
+const only = process.argv[2] === '--check' || process.argv[2] === '--steps' ? process.argv[3] : null;
 const concept = process.argv[2] === '--concept' ? process.argv[3] : null;
 const brief = process.argv[2] === '--brief' ? process.argv[3] : null, listing = process.argv[2] === '--quiz' ? process.argv[3] : null;
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -162,9 +163,10 @@ const topics = fs.readdirSync(dir).filter(f => f.endsWith('.md') && (!only || f 
     for (const p of parts) {
       const nl = p.indexOf('\n'), tag = p.slice(0, nl).trim(), body = p.slice(nl + 1);
       if (tag.startsWith('lesson ')) {
-        found = [];
-        const l = { title: tag.slice(7), html: md(body), minutes: Math.max(3, Math.round(body.replace(/^```problems[\s\S]*?^```/gm, '').split(/\s+/).length / 130)) };
+        found = []; const was = blocks.played.length;
+        const l = { title: tag.slice(7), html: md(body), minutes: Math.max(3, Math.round(body.replace(/^```problems[\s\S]*?^```/gm, '').replace(/^(step|start) .*$/gm, '').split(/\s+/).length / 130)) };
         if (found.length) l.problems = found;
+        if (process.argv[2] === '--steps' && blocks.played.length > was) console.log(`\n=== Lesson ${t.lessons.length} | ${l.title}\n` + blocks.played.slice(was).join('\n---\n'));
         t.lessons.push(l);
       }
       else if (tag === 'sources') for (const s of body.trim().split('\n')) {

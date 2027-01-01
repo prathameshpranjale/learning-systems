@@ -8,11 +8,18 @@ You write SELECT first, but it is evaluated late:
 FROM + JOIN > WHERE > GROUP BY > HAVING > SELECT > ORDER BY > LIMIT
 ```
 
-This explains two rules: `WHERE` cannot use an alias (a new name given with `AS`) defined in `SELECT`, and it cannot use aggregates such as `COUNT(*)`. Use `HAVING` for those. (SQLite is an exception and accepts the alias in `WHERE`, so a query from the SQL lab may fail in PostgreSQL.)
+This explains two rules:
+
+- `WHERE` cannot use an **alias**, a new name that `SELECT` gives with `AS`. In `SELECT price * 2 AS double_price FROM products WHERE double_price > 100`, the name does not exist yet.
+- `WHERE` cannot use aggregates such as `COUNT(*)`, because the groups are built later. Use `HAVING` for those.
+
+(SQLite is an exception and accepts the alias in `WHERE`, so a query from the SQL lab may fail in PostgreSQL.)
 
 Window functions are calculated after `HAVING`, as part of `SELECT`. `DISTINCT` comes after that, and before `ORDER BY`. This order is **logical**. The database may work in another order if the result is the same.
 
 ## Joins
+A **join** puts matching rows of two tables side by side, for example each order and its customer. The kinds of join differ in what they do with rows that have **no** match:
+
 | Join | Returns |
 |---|---|
 | INNER | Rows that match on both sides |
@@ -22,7 +29,7 @@ Window functions are calculated after `HAVING`, as part of `SELECT`. `DISTINCT` 
 | CROSS | Every combination |
 | SELF | A table joined to itself, for example employee to manager |
 
-**The classic trap**: a condition on the right table in `WHERE` turns a LEFT JOIN into an INNER JOIN.
+**The classic trap**: a condition on the right table in `WHERE` turns a LEFT JOIN into an INNER JOIN. For a customer without orders, `o.status` is NULL. `NULL = 'paid'` is not true, so `WHERE` removes this customer again. In `ON`, the condition only decides which orders match.
 
 ```sql
 -- Wrong: customers without paid orders disappear
@@ -35,7 +42,7 @@ SELECT c.name, o.id FROM customers c
 LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'paid';
 ```
 
-**Fan-out**: joining orders to items repeats each order row, so `SUM(order_total)` counts it several times. Aggregate before joining.
+**Fan-out**: joining orders to items repeats each order row, so `SUM(order_total)` counts it several times. Aggregate (add up) first, and join afterwards.
 
 Example: order 1 has a total of 4300 and two items.
 
@@ -50,7 +57,7 @@ SUM(order_total): *8600 (wrong)
 
 
 ## NULL
-NULL means unknown. `NULL = NULL` is not true. Use `IS NULL`.
+NULL means unknown. `NULL = NULL` is not true, because two unknown values need not be the same. Use `IS NULL`.
 
 - A condition can be true, false or **unknown**. `WHERE` keeps a row only when it is true. So `WHERE city <> 'Pune'` also drops the rows where city is NULL.
 - `GROUP BY` and `DISTINCT` behave differently: they put all NULLs into one group.
@@ -66,6 +73,8 @@ Story: On 18 November 2025 Cloudflare had a large outage. A query on column name
 
 @@lesson Grouping, CTEs and window functions
 ## Aggregation
+`GROUP BY` puts rows with the same value into one group and returns one row for each group. Customers with more than three paid orders:
+
 ```sql
 SELECT customer_id, COUNT(*) AS orders
 FROM orders
@@ -75,6 +84,8 @@ HAVING COUNT(*) > 3;         -- filters groups, after grouping
 ```
 
 ## Conditional counts
+How many orders are there, and how many are cancelled? `CASE` gives 1 for a cancelled order and 0 for any other, and `SUM` adds these numbers:
+
 ```sql
 SELECT COUNT(*) AS total,
        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
@@ -99,6 +110,8 @@ SELECT name, department, salary,
   DENSE_RANK() OVER (PARTITION BY department ORDER BY salary DESC) AS drnk
 FROM employees;
 ```
+
+`PARTITION BY` makes a separate list for each department, `ORDER BY` sorts it, and the three functions number its rows. They differ only when two salaries are equal:
 
 | Salary | ROW_NUMBER | RANK | DENSE_RANK |
 |---|---|---|---|
@@ -129,6 +142,8 @@ SELECT month, revenue - LAG(revenue) OVER (ORDER BY month) AS growth FROM monthl
 SELECT email, COUNT(*) FROM users GROUP BY email HAVING COUNT(*) > 1;
 ```
 
+`LAG(revenue)` is the revenue of the row before, here of the month before.
+
 You cannot filter on a window function in `WHERE`, because it is evaluated later. Wrap it in a CTE or subquery.
 
 How the database calculates a window, what a frame is, and why `LAST_VALUE` surprises people is in the lesson about window functions in depth, near the end of this topic.
@@ -142,10 +157,12 @@ Fix: Give `ROW_NUMBER()` a full order: `ORDER BY scanned_at DESC, id DESC`. With
 ```
 
 @@lesson Indexes and query tuning
-An index is usually a **B+ tree**: sorted keys, with a lookup cost that grows with the logarithm of the table size. A few page reads can find one row among millions.
+An index is usually a **B+ tree**: sorted keys, with a lookup cost that grows with the logarithm of the table size. A few page reads can find one row among millions. (A page is a block of some kilobytes.)
 
 ## Composite indexes and the leftmost prefix
-For an index on `(customer_id, status, created_at)`:
+A **composite index** has several columns. It is sorted like a phone book: by last name, and by first name only among people with the same last name. So you can **seek** a last name, which means jump directly to it. A first name alone does not help you.
+
+The same is true for an index on `(customer_id, status, created_at)`:
 
 | Query condition | Can it seek? |
 |---|---|
@@ -168,7 +185,7 @@ In the first search, the matches are neighbours, so the database jumps to them a
 **An exception: skip scan.** If the first column has only a few different values, the database can do one small search per value: "customer 1 and paid", "customer 2 and paid", and so on. Oracle has this, MySQL since 8.0.13 (only if the index contains all columns of the query), and PostgreSQL since version 18. It helps with 5 different values and not with 5 million. So it can save a query that you forgot, but it is no reason to choose a bad column order.
 
 ## Clustered, secondary and covering
-- In MySQL InnoDB the table is stored in primary key order (**clustered**). Secondary indexes hold the primary key, so they need a second lookup. PostgreSQL stores rows in a heap, and every index points to it.
+- In MySQL InnoDB the table is stored in primary key order (**clustered**). All other indexes are **secondary** indexes. They hold the primary key, so they need a second lookup to reach the row. PostgreSQL stores rows in a **heap**, a file without a special order, and every index points to the place of the row there.
 - A **covering index** contains every column the query needs, so the table is not read.
 
 How a lookup by email finds the row:
@@ -185,21 +202,21 @@ Postgres: email -> Heap page: gives page and slot
 ```
 
 ## When an index is not used
-- A function on the column: `WHERE YEAR(created_at) = 2026`. Write a range instead.
-- A leading wildcard: `LIKE '%son'`.
+- A function on the column: `WHERE YEAR(created_at) = 2026`. The index is sorted by the column, not by the result of the function. Write a range instead.
+- A leading wildcard: `LIKE '%son'`. The index is sorted from the first letter, and here the first letter is unknown.
 - An implicit type conversion, such as comparing a text column to a number in MySQL.
-- Low selectivity: if most rows match, a full scan is cheaper.
-- Old statistics.
+- Low **selectivity**, which means that the condition removes few rows. If most rows match, reading the whole table is cheaper than jumping to each row.
+- Old statistics: the estimates about your data no longer fit.
 
 **The cost**: each index slows writes and uses memory and disk. Remove unused ones.
 
 ## Reading EXPLAIN
-Run `EXPLAIN ANALYZE` and look for:
+`EXPLAIN` shows the **plan**: the steps in which the database will run your query. `EXPLAIN ANALYZE` also runs the query and measures each step. Look for:
 
-1. Sequential scans on large tables that return few rows.
+1. Sequential scans (the whole table is read) on large tables that return few rows.
 2. Estimated rows far from actual rows (refresh statistics).
-3. Nested loops with a very large outer side.
-4. Sorts that spill to disk.
+3. Nested loops with a very large outer side, because the inner step is repeated for each outer row.
+4. Sorts that spill to disk, because the rows do not fit in memory.
 
 ## Deep pagination
 `LIMIT 20 OFFSET 100000` reads and discards 100,000 rows. **Keyset pagination** continues from the last row seen:
@@ -253,12 +270,22 @@ Story: Shopify measured this on a test shop with 14 million products. At an offs
 
 @@lesson Transactions, isolation and locking
 ## ACID
+A **transaction** is a group of statements that belong together. Example: take 100 from one account and add 100 to another. It makes four promises:
+
 - **Atomicity**: all or nothing.
 - **Consistency**: constraints hold before and after.
 - **Isolation**: concurrent transactions do not interfere, to a chosen degree.
-- **Durability**: a commit survives a crash, thanks to the write-ahead log.
+- **Durability**: a commit survives a crash, thanks to the write-ahead log, where each change is written first.
 
 ## Isolation levels (SQL standard)
+The standard names three problems of transactions that run at the same time:
+
+- **Dirty read**: you see uncommitted data.
+- **Non-repeatable read**: the same row has a new value when read again.
+- **Phantom**: the same condition returns new rows.
+
+A higher isolation level prevents more of them:
+
 | Level | Dirty read | Non-repeatable read | Phantom |
 |---|---|---|---|
 | Read uncommitted | Possible | Possible | Possible |
@@ -266,16 +293,30 @@ Story: Shopify measured this on a test shop with 14 million products. At an offs
 | Repeatable read | No | No | Possible |
 | Serializable | No | No | No |
 
-- **Dirty read**: you see uncommitted data.
-- **Non-repeatable read**: the same row has a new value when read again.
-- **Phantom**: the same condition returns new rows.
-
 Defaults: PostgreSQL uses **read committed**, MySQL InnoDB uses **repeatable read**. Real databases are often stricter than the standard; PostgreSQL's repeatable read also prevents phantoms.
 
-**MVCC** keeps several versions of a row, so in normal use readers do not block writers and writers do not block readers.
+**MVCC** (multi-version concurrency control) keeps several versions of a row. While one transaction writes a new version, others still read the old one. So in normal use readers do not block writers and writers do not block readers.
 
 ## The lost update problem
-Two requests read stock = 1, and both sell it. Three fixes:
+Two requests read stock = 1, and both sell it:
+
+```graph
+node App 1 0 0 server
+node Stock row 1 0.5 store
+node App 2 0 1 server
+App 1 -> Stock row
+App 2 -> Stock row
+start Stock row: stock 1
+step App 1 reads the row. One piece is left. | Stock row -> App 1: 1 | App 1: read 1
+step App 2 reads the same row before App 1 has written. It also sees one piece. | Stock row -> App 2: 1 | App 2: read 1
+step App 1 calculates 1 - 1, writes 0 and sells the piece. | App 1 -> Stock row: write 0 | Stock row: *stock 0 | App 1: sold
+step App 2 calculates with its old 1. It also writes 0 and sells a piece that does not exist. | App 2 -> Stock row: write 0 | App 2: !sold
+step Now the fix. The row is 1 again, and both apps send "subtract 1 if stock > 0" in one statement. | Stock row: stock 1 | App 1: - | App 2: -
+step The database runs the first statement. One row changed, so App 1 may sell. | App 1 -> Stock row: subtract 1 | Stock row: *stock 0 | App 1: 1 row, sold
+step The second statement finds stock 0. No row changed, so App 2 says "sold out". | App 2 -> Stock row: subtract 1 | App 2: 0 rows, sold out
+```
+
+Three ways to prevent it:
 
 ```sql
 -- 1. Atomic update: simplest. Check that one row was affected.
@@ -288,10 +329,10 @@ SELECT stock FROM products WHERE id = 7 FOR UPDATE;
 UPDATE products SET stock = 0, version = 6 WHERE id = 7 AND version = 5;
 ```
 
-Choose optimistic when conflicts are rare, and pessimistic when they are frequent.
+**Pessimistic** means: expect a conflict, and lock the row before you read, so that others must wait. **Optimistic** means: lock nothing, and check at the end that the version is still the one you read. Choose optimistic when conflicts are rare, and pessimistic when they are frequent.
 
 ## Deadlocks
-A holds row 1 and wants row 2, while B holds row 2 and wants row 1. The database aborts one. **Always lock in the same order**, keep transactions short, and retry on a deadlock error. Never call a remote API inside a transaction.
+A **deadlock** is a circle of waiting. A holds row 1 and wants row 2, while B holds row 2 and wants row 1. The database aborts one. **Always lock in the same order**, keep transactions short, and retry on a deadlock error. Never call a remote API inside a transaction.
 
 ```real
 Where: A UPI-style wallet app. Someone taps "Pay" twice on a slow connection, so two requests for the same 500 rupees reach two servers within a few milliseconds, and both read the same balance.
@@ -302,11 +343,15 @@ Story: Researchers examined 12 popular open shop systems, used by over 2 million
 
 @@lesson Schema design, scaling and SQL vs NoSQL
 ## Normalisation
-1. **1NF**: one value per cell, no repeating groups.
-2. **2NF**: no column depends on only part of a composite key.
-3. **3NF**: non-key columns depend only on the key, not on each other.
+**Normalisation** means: store each fact in one place only. Otherwise a change must be repeated in many rows, and one is easily forgotten. It has three steps, the normal forms:
 
-Start normalised. **Denormalise** for a measured read problem, and decide how the copies stay in sync.
+1. **1NF**: one value per cell, no repeating groups.
+2. **2NF**: no column depends on only part of a composite key. With the key (order, product), the product name depends only on the product, so it belongs in `products`.
+3. **3NF**: non-key columns depend only on the key, not on each other. The city depends on the customer and not on the order, so it belongs in `customers`.
+
+The next lesson takes a real table through these steps.
+
+Start normalised. **Denormalise**, which means store a copy on purpose, for a measured read problem, and decide how the copies stay in sync.
 
 An order line should store the **price at purchase time**. That is not duplication: it is a different fact from today's price. Store money as `DECIMAL` or integer minor units, never as a float.
 
@@ -314,19 +359,28 @@ An order line should store the **price at purchase time**. That is not duplicati
 1. Fix queries and indexes.
 2. Add connection pooling and caching.
 3. Use a bigger machine.
-4. Add **read replicas**. Watch for replication lag: a user may not see their own write. Read from the primary just after a write.
+4. Add **read replicas**, copies of the main server (the primary) that answer reads. Watch for replication lag, the time by which a copy is behind: a user may not see their own write. Read from the primary just after a write.
 5. **Partition** large tables, for example by month. Same server; old data is quick to drop.
-6. **Shard** across servers. This is the last resort: cross-shard joins, transactions and rebalancing become hard.
+6. **Shard**: spread the rows over several servers. This is the last resort: cross-shard joins, transactions and rebalancing become hard.
 
-Step 4 as a picture:
+Step 4 as a picture. All writes go to the primary, and its change log reaches the replica a bit later:
 
 ```graph
-node App 0 0.5
+node App 0 0.5 server
 node Primary 1.5 0 store
 node Replica 1.5 1 store
-App -> Primary: writes, fresh reads
-App -> Replica: other reads
-Primary --> Replica: change log, a bit later
+App -> Primary
+App -> Replica
+Primary --> Replica
+start Primary: city Pune
+start Replica: city Pune
+step Normal: the replica answers reads and takes load from the primary. Both have the same data. | Replica -> App: city Pune | App: shows Pune
+step A user changes the city to Delhi. Writes always go to the primary, and it answers OK. | App -> Primary: write Delhi | Primary: *city Delhi
+step The user reloads the page. This read goes to the replica, which has not heard of the change yet. | Replica -> App: city Pune | App: !shows Pune
+step A moment later, the change log arrives. Now the replica has the new city too. | Primary -> Replica: change log | Primary: city Delhi | Replica: *city Delhi
+step Now the fix. The user changes the city again, and the app remembers: this user has just written. | App -> Primary: write Mumbai | Primary: *city Mumbai | Replica: city Delhi | App: user has written
+step For some seconds, it reads for this user from the primary. The new city is there at once. | Primary -> App: city Mumbai | App: shows Mumbai
+step The replica catches up. From now on it can answer this user again. | Primary -> Replica: change log | Primary: city Mumbai | Replica: *city Mumbai
 ```
 
 Replicas help with reads only. Every replica must still apply every write.
@@ -359,7 +413,7 @@ Sharded | several servers
 > A strong answer: "I would start with PostgreSQL, because the data is relational and we need transactions. I would move a part elsewhere when a specific access pattern needs it."
 
 ## Safe schema changes
-Use **expand and contract**: add the new nullable column, write to both, backfill in batches, switch reads, then remove the old column. Each step before the last can be rolled back.
+Use **expand and contract**: add the new nullable column, write to both, backfill (fill the new column in the old rows) in batches, switch reads, then remove the old column. Each step before the last can be rolled back.
 
 ```flow
 Add new column > Write to both > Backfill > Switch reads > Drop old column
@@ -398,6 +452,8 @@ Story: Notion split its PostgreSQL database by workspace ID into 480 logical sha
 `UNIQUE` allows NULL. PostgreSQL, MySQL and SQLite accept many NULLs in a unique column, because one NULL is not equal to another. SQL Server accepts only one.
 
 ## Constraints reject bad data
+A **constraint** is a rule that the database checks at every write. Here, each name must exist and be unique, and no price can be negative:
+
 ```sql
 CREATE TABLE goods (
   id    INTEGER PRIMARY KEY,
@@ -542,6 +598,8 @@ WHERE o.status = 'paid';
 In the first query, the condition decides which orders **match**. Every customer stays. In the second, the join is finished first and gives four rows. Then `WHERE` removes rows whose status is not 'paid', including Meera's NULL.
 
 ## Rows without a match: the anti-join
+"Which customers have no order?" There are two good ways to ask:
+
 ```sql
 SELECT c.name FROM customers c
 LEFT JOIN orders o ON o.customer_id = c.id
@@ -649,7 +707,7 @@ SELECT DISTINCT salary FROM employees
 ORDER BY salary DESC LIMIT 1 OFFSET 1;        -- 180000
 ```
 
-`DISTINCT` is essential. Without it, the third row would be 180000 again. For the Nth value, the offset is N - 1. To return the people, including ties:
+For the Nth value, the offset is N - 1. `DISTINCT` is essential. Without it, 180000 stands in the list twice, and the "third highest salary" (offset 2) would be 180000 again and not 160000. To return the people, including ties:
 
 ```sql
 SELECT name, salary FROM (
@@ -662,6 +720,8 @@ WHERE r = 2;                                   -- Omar and Priya
 **Follow-up**: "And if there is no second salary?" The first query returns no row. If the task asks for NULL, wrap it: `SELECT (SELECT DISTINCT ...) AS second_salary`.
 
 ## 2. Top N per group
+"Show the two best paid people of each department." Number the rows inside each department, then keep the numbers 1 and 2:
+
 ```sql
 WITH ranked AS (
   SELECT name, department, salary,
@@ -692,6 +752,8 @@ CREATE UNIQUE INDEX ux_users_email ON users(email);
 The last line stops the problem from coming back. MySQL refuses to delete from a table that is also read in a subquery (error 1093). Wrap the subquery once more: `NOT IN (SELECT keep_id FROM (SELECT MIN(id) AS keep_id FROM users GROUP BY email) k)`.
 
 ## 4. Pivot: rows to columns
+A **pivot** turns values into columns. We want one row per customer and one column per status. Each `SUM(CASE ...)` counts the orders with one status:
+
 ```sql
 SELECT customer_id,
        SUM(CASE WHEN status = 'paid'      THEN 1 ELSE 0 END) AS paid,
@@ -712,6 +774,8 @@ GROUP BY customer_id;
 Customer 6 has no orders, so the row is missing. Start from `customers` with a LEFT JOIN if you need it. PostgreSQL and SQLite also accept `COUNT(*) FILTER (WHERE status = 'paid')`.
 
 ## 5. Running total and month over month
+First build one row per month. Then let windows run over these rows: `SUM` adds all months so far, and `LAG` gives the month before.
+
 ```sql
 WITH monthly AS (
   SELECT strftime('%Y-%m', o.order_date) AS month,
@@ -756,6 +820,8 @@ ROWS frame: *10, *20 (current), 30, 5
 ```
 
 ## 7. Median
+The **median** is the value in the middle of the sorted list. If the number of rows is even, it is the average of the two in the middle. So number the rows, and take the middle one or two:
+
 ```sql
 WITH s AS (
   SELECT salary, ROW_NUMBER() OVER (ORDER BY salary) AS rn,
@@ -995,7 +1061,7 @@ Limit | returns 10 rows
 Read from the most indented lines outwards.
 
 1. **Seq Scan on orders**: reads the whole table. The filter keeps 60,000 rows and throws away 940,000.
-2. **rows=500 against rows=60000**: the planner expected 500. This is the main warning. A wrong estimate leads to a wrong plan.
+2. **rows=500 against rows=60000**: the planner, the part of the database that chooses the plan, expected 500. This is the main warning. A wrong estimate leads to a wrong plan.
 3. **Index Scan on customers, loops=60000**: this step ran 60,000 times. Time and rows are shown **per loop**, so multiply: 0.001 ms x 60,000 is about 60 ms.
 4. **Nested Loop**: a good choice for 500 rows. For 60,000 rows, a hash join may be better.
 5. **Sort, then Limit**: 60,000 rows were joined and sorted to return 10.
@@ -1064,6 +1130,11 @@ What A sees over time, when B commits at moment 30:
 B: 20-30 sets 50
 A, read committed: 0-30 reads 100; 30-60! reads 50
 A, repeatable read: 0-60 reads 100 until its own transaction ends
+step 5 A reads the row and gets 100, at both levels.
+step 20 B changes the value to 50, but has not committed yet. A would still read 100 at both levels.
+step 30 B commits. From now on, 50 is the official value.
+step 45 A reads again. Read committed takes a new snapshot: 50. Repeatable read keeps its first one: 100.
+step 60 A ends its transaction. Its next one starts with a new snapshot, and also reads 50.
 ```
 
 ## Phantom read
@@ -1101,17 +1172,25 @@ DB --> B: 0 rows changed, so sold out
 ```
 
 ## Write skew
-The rule is: at least one doctor must be on call. Asha and Ravi are both on call.
+The rule is: at least one doctor must be on call. Asha and Ravi are both on call, and both want to leave at the same moment.
 
-| Time | Asha's session | Ravi's session |
-|---|---|---|
-| 1 | counts doctors on call: 2 | |
-| 2 | | counts doctors on call: 2 |
-| 3 | sets Asha off call | |
-| 4 | | sets Ravi off call |
-| 5 | `COMMIT` | `COMMIT` |
+```graph
+node Session Asha 0 0 user
+node Doctors 1 0.5 store
+node Session Ravi 0 1 user
+Session Asha -> Doctors
+Session Ravi -> Doctors
+start Doctors: Asha on call, Ravi on call
+step Asha wants to leave. Her session counts the doctors on call: 2. So one of them may go. | Doctors -> Session Asha: 2 on call | Session Asha: counted 2
+step Ravi's session counts too, before Asha has changed anything. It also gets 2. | Doctors -> Session Ravi: 2 on call | Session Ravi: counted 2
+step Asha's session sets Asha off call, in her own row. | Session Asha -> Doctors: Asha off | Doctors: *Asha off, Ravi on call
+step Ravi's session still believes in its 2. It changes another row, so it does not have to wait. | Session Ravi -> Doctors: Ravi off | Doctors: Asha off, *Ravi off
+step Both commit without an error. Nobody is on call, and the rule is broken. | Doctors: !Asha off, !Ravi off
+step The same again with serializable. Asha commits. Ravi's session gets an error, because its count is out of date. | Doctors: *Asha off, Ravi on call | Session Ravi: !error 40001
+step The app runs Ravi's transaction again, with a new count. Only one doctor is left, so Ravi must stay. | Doctors -> Session Ravi: 1 on call | Session Ravi: counted 1, stays | Doctors: Asha off, Ravi on call
+```
 
-Now nobody is on call. They changed **different** rows, so there was no conflict to detect. A snapshot does not help. Use **serializable**, where PostgreSQL stops one of the two with an error, or lock the rows that you counted with `FOR UPDATE`. PostgreSQL does not allow `FOR UPDATE` together with `COUNT(*)`, so select the ids with the lock and count them in the application.
+In the first run, they changed **different** rows, so there was no conflict to detect. A snapshot does not help. Use **serializable**, where PostgreSQL stops one of the two with an error, or lock the rows that you counted with `FOR UPDATE`. PostgreSQL does not allow `FOR UPDATE` together with `COUNT(*)`, so select the ids with the lock and count them in the application.
 
 ## A deadlock, step by step
 | Time | Session A | Session B |
@@ -1128,10 +1207,20 @@ node Session A 0 0 user
 node Row 1 1 0 store
 node Session B 1 1 user
 node Row 2 0 1 store
-Session A -> Row 1: holds
-Session B -> Row 1: waits for
-Session B -> Row 2: holds
-Session A -> Row 2: waits for
+Session A -> Row 1
+Session B -> Row 1
+Session B -> Row 2
+Session A -> Row 2
+start Row 1: free
+start Row 2: free
+step Session A updates row 1. It keeps the lock until its transaction ends. | Session A -> Row 1: update | Row 1: *locked by A
+step Session B updates row 2 and keeps that lock. So far, nobody disturbs anybody. | Session B -> Row 2: update | Row 2: *locked by B
+step A now wants row 2 as well. B has the lock, so A must wait. | Session A -> Row 2: update | Session A: waits for B
+step B wants row 1. Now each waits for the other, and neither can ever finish. | Session B -> Row 1: update | Session B: !waits for A | Session A: !waits for B
+step The database finds the circle and cancels B. B's change is undone, and its lock is released. | Session B: !cancelled | Row 2: free | Session A: can go on
+step A gets the lock on row 2, commits and releases both locks. The app of B must try again. | Session A -> Row 2: update | Session A: committed | Row 1: free
+step The fix: both lock the lower id first. A has row 1. | Session A -> Row 1: update | Row 1: *locked by A | Session A: - | Session B: -
+step B also begins with row 1 and waits. It holds nothing that A needs, so A can finish. | Session B -> Row 1: update | Session B: waits for A
 ```
 
 ## Who blocks whom? Look while it happens
@@ -1190,7 +1279,7 @@ Fix: Lock one row that stands for the group, such as the doctor's day, with `SEL
 Interviewers like to go one level below the SQL. Three ideas explain most of the behaviour that you see in production.
 
 ## 1. How a database joins two tables
-INNER and LEFT say **what** you want. The optimiser chooses **how**.
+INNER and LEFT say **what** you want. The **optimiser** (also called the planner) chooses **how**.
 
 | Algorithm | How it works | Good when |
 |---|---|---|
@@ -1203,14 +1292,14 @@ A simple estimate: 10 outer rows with an index lookup of about 4 pages is 40 pag
 A hash join needs memory. If the hash table does not fit (`work_mem` in PostgreSQL), it is written to disk in parts, and the query becomes slower suddenly.
 
 ## 2. How readers avoid waiting: row versions
-In PostgreSQL, an UPDATE does not change the row in place. It writes a **new version** and marks the old one.
+In PostgreSQL, an UPDATE does not change the row in place. It writes a **new version** and marks the old one. Here transaction (tx) 105 sells the last piece of product 7:
 
 ```cells
 Old version: id 7, stock 1, created by tx 100, *ended by tx 105
 New version: id 7, stock 0, created by tx 105, *current
 ```
 
-A transaction whose snapshot is older than the commit of 105 reads the old version. A newer one reads the new version. Nobody waits. Two writers of the same row still wait for each other.
+Each query reads from a **snapshot**, a fixed view of the data at one moment. A transaction whose snapshot is older than the commit of 105 reads the old version. A newer one reads the new version. Nobody waits. Two writers of the same row still wait for each other.
 
 Old versions must be removed later. In PostgreSQL this is the job of **VACUUM**, normally run by autovacuum. One query or transaction that holds an old snapshot for hours keeps old versions alive in every table that changes, so tables grow and scans slow down. This growth is called **bloat**. InnoDB keeps old versions in its undo log, and has a similar problem with long transactions.
 
@@ -1321,6 +1410,20 @@ WHERE status = 'active';
 ```
 
 The last statement is the rule "not sold twice". It is a **partial unique index**: cancelled tickets do not count, so the seat can be sold again. If two people press the button at the same moment, one INSERT succeeds and the other gets a unique error. No lock in the application is needed.
+
+```graph
+node Buyer A 0 0 user
+node Tickets 1 0.5 store
+node Buyer B 0 1 user
+Buyer A -> Tickets
+Buyer B -> Tickets
+start Tickets: seat 4 active
+step Seat 5 is free: there is no active ticket for it. Both buyers see it on the seat map. | *Tickets | Buyer A: sees seat 5 free | Buyer B: sees seat 5 free
+step Both press the button. The row of buyer A arrives first and goes into the unique index. | Buyer A -> Tickets: INSERT seat 5 | Tickets: seat 4 active, *seat 5 active | Buyer A: has seat 5
+step The row of buyer B has the same show and seat. The index refuses it, and the app says "already taken". | Buyer B -> Tickets: INSERT seat 5 | Buyer B: !unique error
+step Later, buyer A cancels. The ticket stays in the table, but the partial index no longer contains it. | Buyer A -> Tickets: cancel seat 5 | Tickets: seat 4 active, ~seat 5 cancelled | Buyer A: -
+step So buyer B can buy seat 5 now. Two rows for one seat, but only one of them is active. | Buyer B -> Tickets: INSERT seat 5 | Tickets: seat 4 active, ~seat 5 cancelled, *seat 5 active | Buyer B: has seat 5
+```
 
 This is SQLite syntax. In PostgreSQL, use `timestamptz` for the times.
 
@@ -1521,7 +1624,7 @@ This runs in SQLite. The SQL lab already has practice tables with some of these 
 | No `total` column yet | It can be calculated. Store it when the order is paid. |
 
 ## The checkout, as one transaction
-Asha buys two of variant 1. There are three in stock.
+Asha buys two of variant 1, at 499 each. There are three in stock. All steps are in one transaction, so a failure in the middle leaves no order without stock and no missing stock without an order.
 
 ```sql
 BEGIN;
@@ -1614,6 +1717,8 @@ CREATE INDEX ix_posts_author    ON posts(author_id, id);
 `follows` joins `users` to itself. Its primary key answers "whom do I follow?". The second index answers the question in the other direction, "who follows me?". The keys also stop double follows and double likes, without any check in the code.
 
 ## The feed query
+The **feed** is the list of the newest posts by people that you follow. For user 1:
+
 ```sql
 SELECT p.id, u.handle, p.body,
        (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes
@@ -1801,18 +1906,26 @@ Story: On 19 February 2026 Clerk had an outage of about 90 minutes. An automatic
 Most database problems at work are not in the SQL. They are in the code around it. This lesson covers what an interviewer asks after "so you used an ORM?"
 
 ## The connection pool
-Opening a connection costs several network round trips and, in PostgreSQL, a new process. So an app keeps some connections open and lends them out.
+Opening a connection costs several network round trips and, in PostgreSQL, a new process. So an app keeps some connections open in a **pool** and lends them out.
 
 ```graph
 node Request 1 0 0 user
 node Request 2 0 1 user
-node Request 3 0 2 bad
-node Pool of 2 1.5 1 queue
-node Database 3 1 store
-Request 1 -> Pool of 2: gets one
-Request 2 -> Pool of 2: gets one
-Request 3 --> Pool of 2: waits
-Pool of 2 -> Database: 2 connections
+node Request 3 0 2 user
+node Pool 1 0.5 queue
+node Database 1 1.5 store
+Request 1 -> Pool
+Request 2 -> Pool
+Request 3 -> Pool
+Pool -> Database
+start Pool: connection 1, connection 2
+start Database: 0 busy
+step The app opened two connections when it started. They are ready in the pool. | Pool -> Database: 2 connections | *Pool
+step Requests 1 and 2 borrow one each and send their queries. The pool is empty now. | Pool -> Request 1: connection 1 | Pool -> Request 2: connection 2 | Request 1: connection 1 | Request 2: connection 2 | Pool: - | Database: 2 busy
+step Request 3 also needs the database. It must wait until somebody gives a connection back. | Request 3 -> Pool: one, please | Request 3: !waits
+step Request 1 is finished and returns its connection. The connection stays open. | Request 1 -> Pool: connection 1 | Request 1: done | Pool: *connection 1 | Database: 1 busy
+step Request 3 gets it at once, without the cost of opening a new one. | Pool -> Request 3: connection 1 | Request 3: connection 1 | Pool: - | Database: 2 busy
+step Now 2 and 3 call a slow partner and keep their connections. The database is idle, but every new request must wait. | Request 2: connection 2, !calls a partner | Request 3: connection 1, !calls a partner | Database: !0 busy
 ```
 
 How many do you need? Multiply the requests per second by the seconds each one **holds** a connection.
@@ -1887,8 +2000,13 @@ The schema lesson showed expand and contract. Two more facts prevent outages.
 ```timeline
 unit s
 Long report: 0-30 reads the table
-ALTER TABLE: 5-30! waits for the report; 30-40 runs
-New requests: 6-40! wait behind the ALTER
+ALTER TABLE: 5-30! waits for the report
+New requests: 0-5 run; 5-30! wait behind the ALTER; 30-40 run again
+step 2 Normal: a report reads the table, and other requests work next to it.
+step 5 ALTER TABLE needs the table for itself, even if only for milliseconds. It waits for the report.
+step 6 Each new request now waits behind the ALTER, even a plain SELECT. For users, the site is down.
+step 7 With a lock_timeout of 2 seconds, the ALTER would give up here, and the requests could go on.
+step 30 Without it, all wait until the report ends. Then the ALTER needs only milliseconds, and the requests run again.
 ```
 
 The change itself takes milliseconds, but the site stands still for as long as the report runs. The answer is to give up quickly and try again later:
@@ -1964,7 +2082,7 @@ The parser finds spelling errors and unknown columns. The planner lists possible
 So everything depends on two questions: **how many rows** will each step return, and **what does a row cost**?
 
 ## Question 1: how many rows?
-`ANALYZE` reads a random sample of each table and keeps a summary for each column. Autovacuum runs it when enough rows have changed. The view `pg_stats` shows it:
+`ANALYZE` reads a random sample of each table and keeps a summary for each column. Autovacuum, a background job of PostgreSQL, runs it when enough rows have changed. The view `pg_stats` shows it:
 
 | Statistic | Contains | Used for |
 |---|---|---|
@@ -2003,8 +2121,8 @@ Check it with an example from the PostgreSQL manual. The table `tenk1` has 10,00
 ## Why does it not use my index?
 Now compare for a table with 1,000,000 rows on 10,000 pages:
 
-- **Full scan**: 10,000 + 1,000,000 x 0.0125 = 22,500, no matter how many rows match.
-- **Index scan**: in the worst case, each row lies on another page: about 4.0 + 0.0175 per row.
+- **Full scan**: 10,000 pages x 1.0, plus 1,000,000 rows x 0.0125 (0.01 for the row and 0.0025 for the comparison) = 22,500, no matter how many rows match.
+- **Index scan**: in the worst case, each row lies on another page. Each row then costs 4.0 for its page, plus 0.0175 for the row, the index entry and the comparison.
 - Equal at 22,500 / 4.0175 = **5,600 rows, or 0.56% of the table**.
 
 ```bars
@@ -2252,7 +2370,7 @@ If the other row is not committed yet, the statement **waits** for the other tra
 ## Six details that cause bugs
 1. **Add, do not replace.** For counters, write `SET qty = stock.qty + excluded.qty`. With `qty = excluded.qty`, the last request wins and the other one is lost.
 2. **`DO NOTHING` returns no row.** With `RETURNING id`, you get the id only for a new row. If it already existed, the result is empty. Read it with a second `SELECT`, or use a real `DO UPDATE`. PostgreSQL 19 adds `ON CONFLICT DO SELECT` for this.
-3. **Numbers get lost.** PostgreSQL takes the next number from the sequence **before** it sees the conflict. An upsert that runs 1,000 times a second uses up 1,000 numbers a second, also if nothing is inserted. An `integer` key with 2.1 billion values is empty after about 25 days. Use `bigint`.
+3. **Numbers get lost.** PostgreSQL takes the next number from the sequence, the counter that creates new ids, **before** it sees the conflict. An upsert that runs 1,000 times a second uses up 1,000 numbers a second, also if nothing is inserted. An `integer` key with 2.1 billion values is empty after about 25 days. Use `bigint`.
 4. **The same key twice in one statement** gives the error "ON CONFLICT DO UPDATE command cannot affect row a second time". Remove duplicates in your list first.
 5. **Partial index.** If the unique index has a condition, such as `WHERE deleted_at IS NULL`, repeat it: `ON CONFLICT (email) WHERE deleted_at IS NULL DO UPDATE ...`.
 6. **Two lists in a different order** can cause a deadlock: one request updates A then B, the other B then A. Sort each list by the key before you send it.
@@ -2279,7 +2397,7 @@ Avoid MySQL's `REPLACE INTO` for this. It **deletes** the old row and inserts a 
 **And `MERGE`?** It is standard SQL, in PostgreSQL since version 15, and it can insert, update and delete in one statement. It is good for loading a table from another table. But with two concurrent requests, a `MERGE` can still fail with a unique error. For single rows with concurrency, take `ON CONFLICT`.
 
 ## An idempotent consumer with one insert
-Queues can deliver a message twice. The upsert idea protects you:
+Queues can deliver a message twice. **Idempotent** means that the second time changes nothing. The upsert idea gives you that:
 
 ```sql
 BEGIN;
@@ -2371,7 +2489,7 @@ CREATE INDEX ix_memory ON products (memory);
 
 (In PostgreSQL, write `((attrs ->> 'memory')::int) STORED`. Adding it rewrites the table. Version 18 also has virtual columns, but they cannot have an index.) In MySQL this is the usual way.
 
-**3. GIN, for all keys at once.** A GIN index is like the index of a book: for each key and value, it has a list of rows. The picture shows the default operator class:
+**3. GIN, for all keys at once.** A GIN index is like the index of a book: for each key and value, it has a list of rows. The picture shows the default **operator class**, the rule by which a document is cut into entries:
 
 ```tree
 GIN index on attrs
@@ -2430,7 +2548,7 @@ Fix: Write `attrs @> '{"brand": "Bosch"}'`, which the GIN index supports, or cre
 Partitioning cuts one big table into smaller ones on the same server. You have seen the idea. This lesson is about using it: how the database skips parts, how old data disappears in milliseconds, and the rules that surprise people. The syntax is for PostgreSQL 18. How data is spread over several **machines** is in the topic Distributed Systems.
 
 ## Why? Three honest reasons
-1. **Deleting old data.** `DELETE` of 100 million rows takes hours, fills the log and leaves dead rows. Dropping a partition removes some files.
+1. **Deleting old data.** `DELETE` of 100 million rows takes hours, fills the log and leaves dead rows, which the clean-up job vacuum must remove later. Dropping a partition removes some files.
 2. **Maintenance in portions.** Vacuum and index builds work on one part at a time.
 3. **Reading less**, if the queries contain the partition key.
 
@@ -2490,6 +2608,11 @@ So choose the key by your **queries**, not only by the deletion. If the app alwa
 unit month
 Partition March: 2-3 created empty; 3-4 receives rows; 4-15 only read; 15-16! detached and dropped
 Partition April: 3-4 created empty; 4-5 receives rows; 5-16 only read
+step 2 A job creates the partition for March one month ahead. It is still empty.
+step 3 March begins, and new rows go into this partition. The job already creates the one for April.
+step 4 April begins. New rows go to April, and from now on March is normally only read.
+step 9 A query for one day in March opens only this partition. The others are skipped.
+step 15 The data is old enough. March is taken out and dropped in a moment, without deleting row by row.
 ```
 
 ```sql
