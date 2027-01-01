@@ -48,6 +48,8 @@ On a **directory**, `r` lists names, `x` lets you enter and reach files, and `w`
 
 
 ## Hard and symbolic links
+An **inode** is the record of one file on the disk: its owner, mode, size, and where the data blocks are. The name is not in it. A name in a folder only points to an inode.
+
 A **hard link** is another name for the same inode. The data survives until the last name is gone. It cannot cross filesystems. A **symlink** stores a path, can cross filesystems, and breaks if the target moves.
 
 ```graph
@@ -113,6 +115,8 @@ awk '{print substr($4, 2, 17)}' access.log | sort | uniq -c
 ```
 
 ## Redirection
+A program normally has two outputs: **stdout** for results and **stderr** for error messages. Both go to your terminal until you redirect them. Each open file or output has a number, its **file descriptor**: stdout is 1 and stderr is 2. So `2>` means "send the error messages to".
+
 | Syntax | Meaning |
 |---|---|
 | `> f` | stdout to a file, overwrite |
@@ -264,7 +268,7 @@ vmstat 1
 dmesg -T | grep -i "out of memory"
 ```
 
-Look at **available**, not **free**. Linux uses spare RAM as page cache and gives it back when needed. If memory runs out, the **OOM killer** ends a process. A container killed this way usually shows exit code **137** (128 + 9).
+Look at **available**, not **free**. Linux uses spare RAM as **page cache**, which means copies of file data, and gives it back when needed. If memory runs out, the **OOM killer** ends a process. A container killed this way usually shows exit code **137** (128 + 9).
 
 A machine with 16 GB (example):
 
@@ -303,6 +307,8 @@ traceroute example.com
 ```
 
 ## SSH
+A **bastion** is a server that you can reach from outside. From there, you reach machines in the private network.
+
 ```bash
 ssh -L 5433:db.internal:5432 bastion   # reach a private DB on localhost:5433
 scp file.txt host:/tmp/
@@ -986,9 +992,7 @@ Test with `logrotate -d /etc/logrotate.d/myapp`, which is a dry run, and force a
 
 In `9-17`, the last run is at 17:45. If you set both the day of the month and the weekday, cron runs when **either** one matches.
 
-If a job can take longer than its interval, two copies overlap. Prevent it with a lock:
-
-A job every 5 minutes that needs 7 minutes:
+If a job can take longer than its interval, two copies overlap. Here is a job that starts every 5 minutes and needs 7:
 
 ```timeline
 unit min
@@ -997,11 +1001,13 @@ Run 2: 5-12! overlaps run 1
 Run 3: 10-17! overlaps run 2
 ```
 
+Prevent it with a lock:
+
 ```bash
 */5 * * * * flock -n /tmp/sync.lock /opt/sync.sh
 ```
 
-`flock -n` gives up at once if another copy holds the lock. The kernel releases the lock when the process ends, even after a crash, so it is safer than creating your own lock file.
+`flock -n` gives up at once if another copy holds the lock. The kernel releases the lock when the process ends, even after a crash (a background child that it started keeps the lock until it ends too), so it is safer than creating your own lock file.
 
 In a crontab, `%` means a new line. Write `date +\%F`, or move the command into a script. A **systemd timer** is the modern alternative: its output goes to the journal, and `Persistent=true` runs a job that was missed while the machine was off.
 
@@ -2921,7 +2927,7 @@ Traffic: 0-8 night; 8-20 day; 20-24 night
 | Straight line, independent of the time of day | A timer or a background job leaks |
 | Grows with the **number of requests** so far | The classic leak |
 
-Calculate how much time you have: 2,000 MB limit, 1,800 MB used, 25 MB more per hour: 200 / 25 = **8 hours**. Is there a night in between? Then plan a restart now, and search in peace.
+Calculate how much time you have: 2,000 MB limit, 1,800 MB used, and 1,000 MB more in the last 72 hours, so about 14 MB per hour: 200 / 14 = **about 14 hours**. Is there a night in between? Then plan a restart now, and search in peace.
 
 ### Step 2: which kind of memory?
 ```bash
@@ -3615,7 +3621,7 @@ The exact error text helps: "Permission denied", "Read-only file system" and "No
 */5 * * * * flock -n /tmp/sync.lock /opt/sync.sh >> /var/log/sync.log 2>&1
 ```
 
-`flock -n` tries to take a lock on the file. If another run holds it, it exits at once. The lock disappears when the process ends, also after a crash or `kill -9`.
+`flock -n` tries to take a lock on the file. If another run holds it, it exits at once. The lock disappears when the process ends, also after a crash or `kill -9`. Only a background child that is still running keeps it.
 
 A script that checks `if [ -f lock ]` and then creates the file is weaker. Two runs can check at the same moment, and after a crash the old file stays and blocks every later run.
 

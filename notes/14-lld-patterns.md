@@ -1,5 +1,5 @@
 # Low-Level Design: SOLID and Patterns
-> Object-oriented basics, the five SOLID rules, class diagrams, the common design patterns with small examples, how to choose between them, and two full design rounds.
+> Object-oriented basics, the five SOLID rules, class diagrams, the common design patterns with small examples, how to choose between them, and complete design and coding rounds.
 
 @@lesson OOP foundations for the design round
 In a low-level design (LLD) round you turn a short story into classes. Patterns come later. First the interviewer checks four basic ideas, usually with "explain it with an example from your own code".
@@ -370,7 +370,7 @@ console.log(stretch(new Rectangle(1, 1))); // -> 20
 console.log(stretch(new Square(1))); // -> 16
 ```
 
-In geometry a square is a rectangle. In code it is not, because a changeable rectangle promises that width and height are independent. Remove the setters, and both can be simple immutable `Shape` classes with `area()`. Then the problem is gone.
+In geometry a square is a rectangle. In code it is not, because a changeable rectangle promises that width and height are independent. Remove the setters, and both can be simple immutable `Shape` classes (an object never changes after it is created) with `area()`. Then the problem is gone.
 
 | A subtype must | Broken when |
 |---|---|
@@ -384,7 +384,7 @@ In geometry a square is a rectangle. In code it is not, because a changeable rec
 Java has such a case itself. `List.of(1, 2).add(3)` compiles and throws `UnsupportedOperationException`. The `List` documentation marks `add` as an optional operation, so it is a documented compromise. It still surprises people, which is the point.
 
 ## I: interface segregation
-No class should be forced to depend on methods it does not use. Look at a smart home:
+This rule is called ISP for short: no class should be forced to depend on methods it does not use. Look at a smart home:
 
 ```java
 import java.util.List;
@@ -810,7 +810,7 @@ The naive version sleeps 50 ms in its constructor, so that the error is easy to 
 
 The JVM initialises a class once and safely, so the holder needs no lock. What `volatile` and "safely" mean exactly is in "Monitors, the Java Memory Model and java.util.concurrent locks" in the topic Java and the JVM.
 
-**Problems:** hidden dependency, shared state between tests, hard to replace, and one per *class loader*, not one per company or cluster. Better: create one object at startup and pass it in. A "singleton" in Spring means one per container and per bean definition, so it is not the same thing. **In Java:** `Runtime.getRuntime()`.
+**Problems:** hidden dependency, shared state between tests, hard to replace, and one per *class loader* (the part of Java that loads classes, and a server can have several), not one per company or cluster. Better: create one object at startup and pass it in. A "singleton" in Spring means one per container and per bean definition, so it is not the same thing. **In Java:** `Runtime.getRuntime()`.
 
 ## Prototype
 **Problem:** a new object is mostly a copy of an existing one, such as "duplicate this invoice". Copy the prototype and change a little. The trap is a **shallow** copy:
@@ -2212,7 +2212,7 @@ Chess is a favourite because everybody knows the rules, and because the obvious 
 
 ## Ask first
 - Two people on one screen, or over a network? (One program first, network as a follow-up.)
-- All rules? (All moves of the pieces, check, checkmate, stalemate, promotion. Castling and en passant later.) Draws by repetition and by the 50-move rule are left out.
+- All rules? (All moves of the pieces, check, checkmate, stalemate, promotion. Two special moves, castling and en passant, later.) Draws by repetition and by the 50-move rule are left out.
 - Do we need undo and a list of moves? (Undo, yes.)
 - A computer player or a clock? (No, but the design should allow it.)
 
@@ -2976,7 +2976,7 @@ In the Java demo, 8 threads send 8,000 requests with one key and a limit of 100.
 ## Threads: what must be one step
 "Read the tokens, compare, subtract" must not be interrupted. If two threads read "1 token left" together, both pass.
 
-- **Python version:** one lock for everything. The work inside is a few additions, so the lock is held very shortly. The GIL is no replacement, because a thread switch can happen between reading and writing.
+- **Python version:** one lock for everything. The work inside is a few additions, so the lock is held very shortly. The GIL, a lock inside the usual Python that lets only one thread run Python code at a time, is no replacement, because a thread switch can happen between reading and writing.
 - **Java version:** `ConcurrentHashMap.compute` runs the function for a key while no other thread can change this key. Different keys rarely wait for each other. The function must be short and must not touch the same map.
 - **C++:** a common way is an array of, for example, 64 mutexes. The hash of the key chooses one, so two keys only wait if they share a mutex. Use `std::chrono::steady_clock`.
 

@@ -160,7 +160,7 @@ Both saw one token, so both allowed the request.
 ## Decisions to discuss
 | Question | Answer |
 |---|---|
-| Redis is down? | **Fail open** for normal APIs, with a local limit as backup. **Fail closed** for login or OTP attempts. |
+| Redis is down? | **Fail open** for normal APIs, with a local limit as backup. **Fail closed** for login or OTP attempts. Open means that requests pass, closed means that they are refused. |
 | Too much latency? | Count locally and sync to Redis in batches. Slightly inaccurate. |
 | Very hot key? | Split its limit across several sub-keys |
 | Different plans? | Rules stored in config and cached in the gateway |
@@ -377,7 +377,7 @@ Email workers -> Email service
 
 **Estimate:** assume 10 million users and 5 notifications each per day: 50M / 86,400 = about 600 per second. A campaign to 10 million users in one hour adds 2,800 per second. So the campaign, not the daily traffic, decides the size.
 
-1. The API validates, checks the `idempotency_key`, stores the request and returns **202**. A crash can come before step 3, so a loop sends stored requests that are not in a queue yet (outbox).
+1. The API validates, checks the `idempotency_key`, stores the request and returns **202**. The caller sends the same key again when it repeats a request, so the API recognises the repeat and does not create a second message. A crash can come before step 3, so a loop sends stored requests that are not in a queue yet (outbox).
 2. Preferences, quiet hours and limits per user are applied. A login code skips quiet hours and marketing settings, because the user has just asked for it.
 3. Messages go to separate queues: `sms-high`, `email-low`, and so on.
 4. Workers call the providers (APNs, FCM, an SMS gateway).
@@ -401,7 +401,7 @@ QUEUED -> EXPIRED: too old
 | Topic | Approach |
 |---|---|
 | Priority | Separate queues and workers. OTP never waits behind a campaign. |
-| Provider down | Retry with backoff, circuit breaker, switch to a second provider |
+| Provider down | Retry with growing waits (backoff). After many errors stop calling for a while (circuit breaker), and switch to a second provider |
 | Duplicates | Unique key per (event, user, channel). A small risk remains if a worker crashes after sending. |
 | OTP too late | Give messages an expiry and drop them when it passes |
 | Campaign to 10M users | Split into batches and respect provider limits |
@@ -499,7 +499,7 @@ WHERE show_id = 5 AND booking_id = 881 AND status = 'HELD';
 -- 2 rows: confirm. Fewer: the hold ended and a seat is free again or taken, so roll back
 ```
 
-**Before this step**, look at the booking itself. The provider can send the same webhook twice, and the second one also finds 0 `HELD` seats. So first run `UPDATE bookings SET status = 'CONFIRMED', payment_ref = 'p1' WHERE id = 881 AND status = 'PENDING'` in the same transaction. If it changes 0 rows, read the booking. The same `payment_ref` means a repeat: answer 200 and stop. Without this check, a repeated webhook refunds a good booking. A different or empty `payment_ref` means that the booking was paid twice or cancelled, so refund this payment.
+**Before this step**, look at the booking itself. A **webhook** is a call from the payment provider to our server that reports the result. The provider can send the same one twice, and the second one also finds 0 `HELD` seats. So first run `UPDATE bookings SET status = 'CONFIRMED', payment_ref = 'p1' WHERE id = 881 AND status = 'PENDING'` in the same transaction. If it changes 0 rows, read the booking. The same `payment_ref` means a repeat: answer 200 and stop. Without this check, a repeated webhook refunds a good booking. A different or empty `payment_ref` means that the booking was paid twice or cancelled, so refund this payment.
 
 If the booking was `PENDING` but the seats are gone, roll back and try the hold and both updates once more. If that fails too, change the booking from `PENDING` to `REFUNDED`, with the `payment_ref`, and save the refund request in the same transaction (outbox), so that a crash cannot lose it. The payment reference is also the idempotency key of the refund, so a repeat cannot refund twice.
 
@@ -1349,7 +1349,7 @@ The player also keeps a **buffer** of some seconds, already downloaded. That is 
 
 ## Failure cases
 - **Upload stops at 90%**: use multipart upload, and send only the missing parts.
-- **A damaged file breaks a worker**: retry a few times, then mark it FAILED, tell the creator, and keep the message in a dead letter queue.
+- **A damaged file breaks a worker**: retry a few times, then mark it FAILED, tell the creator, and keep the message in a dead letter queue, a separate queue for messages that failed too often.
 - **A CDN fails**: the player tries a second CDN from the manifest or API.
 - **A viral video**: a CDN with a middle cache layer combines many misses into one request to storage.
 
@@ -1557,6 +1557,7 @@ Queue --> Mail
 ```
 
 One database holds the stock, orders and outbox, so one transaction covers all three. The warehouse and other systems read from the same queue as the mail service.
+
 ## Flow
 ```seq
 User -> Order: place order, key k1
@@ -2282,7 +2283,7 @@ Read (R=2): B, *A, *D
 
 | Setting, N=3 | Good for | Price |
 |---|---|---|
-| W=2, R=2 | A balanced default | One node may be down |
+| W=2, R=2 | A balanced default, one node may be down | Two dead nodes stop reads and writes |
 | W=3, R=1 | Fast reads | One dead node stops all writes |
 | W=1, R=1 | Lowest delay | Old values, and a write can be lost |
 

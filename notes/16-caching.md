@@ -375,7 +375,7 @@ Fix: Send `Cache-Control` on every response, and let a test fail if an endpoint 
 ```
 
 @@lesson CDN caches: keys, purging and private data
-A CDN cache is a hash map spread over many cities. The key decides who shares an entry. A key that is too narrow wastes the cache. A key that is too wide shows one user's data to another. Most CDN incidents are one of these two.
+A CDN cache is a hash map spread over many cities. The key decides who shares an entry. If the key contains too much, hardly any two requests share an entry, and the cache is wasted. If the key contains too little, different answers share one entry, and one user can see the data of another. Most CDN incidents are one of these two.
 
 ## Designing the key
 Default key: method, host, path and the full query string. Now look at one product page as links on the internet really look:
@@ -394,7 +394,7 @@ Steps to a good key:
 1. **List what changes the answer**: path, `page`, `sort`, language, currency, device class if the HTML differs.
 2. **Remove everything else** from the key: tracking parameters, unknown parameters. An allowlist is safer than a blocklist.
 3. **Normalise**: sort parameters, lower-case the host, map `en-GB,en;q=0.9` to `en` or `de`.
-4. **Reduce**: a currency has 3 values, a user agent has thousands. Count the product: 3 currencies × 4 languages × 2 device classes = 24 variants of each page.
+4. **Reduce**: a currency has 3 values, a user agent has thousands. Multiply the numbers: 3 currencies × 4 languages × 2 device classes = 24 variants of each page.
 
 > The rule that prevents disasters: anything that is **not** in the key must **not** influence the response. If your page depends on it, it goes into the key, or the page must not be cached.
 
@@ -671,7 +671,7 @@ Reader -> Cache: SET p9 = 100
 Primary -> Replica: the change to 120 arrives
 ```
 
-Reads go to a replica that is, say, 200 ms behind. The delete worked, the reader is fast, and still the old value returns. It becomes likely for hot keys: a key with 500 reads per second will certainly be read within 200 ms. The lag turns a brief delay into minutes of wrong data, because the cache **preserves** the old value for the full TTL.
+Many systems read from a **replica**, a copy of the database that receives each change a little later than the original, the **primary**. Say that it is 200 ms behind. The delete worked, the reader is fast, and still the old value returns. It becomes likely for hot keys: a key with 500 reads per second will certainly be read within 200 ms. The lag turns a brief delay into minutes of wrong data, because the cache **preserves** the old value for the full TTL.
 
 ## Race 4: two writers set values
 Writer A sets 120, writer B sets 130. The database sees A, then B. The cache sees B, then A. The cache keeps 120. This is why you delete instead of set.
@@ -1751,7 +1751,7 @@ The **append-only file** records each write command after it was executed. After
 
 If only the Redis process crashes and the machine lives on, data already handed to the kernel is safe, even with `no`.
 
-If the disk is too slow for `everysec`, the write call can wait for the running `fsync`, and then the main thread waits, and all clients with it. Latency peaks on a shared disk often come from this.
+If the disk is too slow for `everysec`, Redis first holds back its next write for up to two seconds, so a crash can then cost more than one second. After that it writes anyway. This write call can wait for the running `fsync`, and then the main thread waits, and all clients with it. Latency peaks on a shared disk often come from this.
 
 **Rewrite.** A counter increased a million times has a million lines in the log. From time to time a child process writes a new, short base file from memory. Since version 7.0, new commands meanwhile go into a separate file, and a list of files (the manifest) is swapped at the end. If the rewrite fails, the old files are still complete.
 
@@ -2673,7 +2673,7 @@ Is the origin too slow or too busy, measured?
   Yes | can an index or a better query fix it?
     Yes | do that first
     No | may the value be some seconds old?
-      No | read the source of truth, or use a replica with care
+      No | read the source of truth, from the primary and not from a replica
       Yes | is it the same for all users?
         Yes, and it goes over HTTP | CDN, with key and purge
         Yes, small and very hot | local cache with a short TTL

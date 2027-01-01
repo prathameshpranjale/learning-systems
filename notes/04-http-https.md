@@ -76,7 +76,7 @@ Story: Stripe explained this design in 2017. A call can fail before it arrives, 
 ```
 
 @@lesson Caching with HTTP headers
-There are two separate questions: *may I use my copy without asking?* (freshness) and *is my old copy still good?* (validation). What a browser or a CDN stores, and how it decides on a hit or a miss, is in the caching topic: "HTTP caching from the inside" and "CDN caches: keys, purging and private data".
+There are two separate questions: *may I use my copy without asking?* (freshness) and *is my old copy still good?* (validation). What a browser or a CDN (a network of cache servers near the users) stores, and how it decides on a hit or a miss, is in the caching topic: "HTTP caching from the inside" and "CDN caches: keys, purging and private data".
 
 ## Freshness: Cache-Control
 | Directive | Meaning |
@@ -204,7 +204,7 @@ Client -> Server: Finished + first HTTP request
 ```
 
 - **1 round trip** in TLS 1.3, against 2 in TLS 1.2.
-- The keys come from an **ephemeral Diffie-Hellman** exchange. Both sides compute the same secret without sending it.
+- The keys come from an **ephemeral Diffie-Hellman** exchange. Both sides compute the same secret without sending it. The key shares in the picture are only the public halves, so everybody may see them.
 - The server signs the handshake with its private key, proving it owns the certificate.
 - **Forward secrecy**: stealing the server's private key later does not decrypt recorded traffic, because session keys were temporary.
 - **0-RTT** resumption sends data immediately, but an attacker can **replay** it. Allow it only for safe requests. "TLS up close: tickets, 0-RTT and how the chain is checked" shows such a replay.
@@ -285,7 +285,7 @@ Payment service --> Orders service: encrypted data can flow
 mTLS answers "which service is calling?" It does not say what that service or user is allowed to do. You still need authorisation.
 
 ## Where to terminate TLS
-At the load balancer: simple, central certificates, and L7 features. For sensitive data, encrypt again from the balancer to the service so internal traffic is protected too.
+At the load balancer: simple, central certificates, and the balancer can read the HTTP request (layer 7, L7). For sensitive data, encrypt again from the balancer to the service so internal traffic is protected too.
 
 ```flow
 Browser > HTTPS > Load balancer decrypts > plain HTTP > Service
@@ -293,7 +293,7 @@ Browser > HTTPS > Load balancer decrypts > new HTTPS > Service
 Browser > HTTPS > L4 balancer passes on > same HTTPS > Service
 ```
 
-The three rows are called **termination** (or offloading), **re-encryption** (or bridging) and **passthrough**. With passthrough the balancer cannot read paths, headers or cookies, so it cannot route by them. In the first two, the service sees plain connections from the balancer. It needs `X-Forwarded-Proto: https` to know that the user came by HTTPS. If this header is missing, an app that redirects HTTP to HTTPS can create an endless redirect loop.
+The three rows are called **termination** (or offloading), **re-encryption** (or bridging) and **passthrough**. With passthrough the balancer works on layer 4 (L4): it only moves the bytes of the TCP connection. It cannot read paths, headers or cookies, so it cannot route by them. In the first two, the service sees plain connections from the balancer. It needs `X-Forwarded-Proto: https` to know that the user came by HTTPS. If this header is missing, an app that redirects HTTP to HTTPS can create an endless redirect loop.
 
 ```real
 Where: A courier company has an API that is used by its website, its phone app, and old barcode scanners in the warehouse. All three check the same certificate, but each has its own list of trusted root CAs.
@@ -311,10 +311,10 @@ Story: On 30 September 2021 an old root that had helped Let's Encrypt, DST Root 
 | `SameSite=Lax` or `Strict` | Most cross-site request forgery |
 
 ## Attacks to explain clearly
-- **XSS**: the attacker's script runs in your page. Escape output, use a framework that escapes by default, add a Content Security Policy.
-- **CSRF**: another site makes the user's browser send a request with their cookies. Use SameSite cookies and CSRF tokens. APIs that read a token from the `Authorization: Bearer` header are not exposed, because browsers do not attach it automatically. (HTTP Basic login is different: the browser does repeat those credentials by itself.)
+- **XSS** (cross-site scripting): the attacker's script runs in your page. Escape output, use a framework that escapes by default, add a Content Security Policy.
+- **CSRF** (cross-site request forgery): another site makes the user's browser send a request with their cookies. Use SameSite cookies and CSRF tokens. A CSRF token is a random value that your server puts into its own form and checks on return. The other site cannot read it, so its request fails. APIs that read a token from the `Authorization: Bearer` header are not exposed, because browsers do not attach it automatically. (HTTP Basic login is different: the browser does repeat those credentials by itself.)
 - **SQL injection**: use parameterised queries, never string concatenation.
-- **SSRF**: your server is tricked into fetching an internal URL, such as the cloud metadata address. Allow-list destinations.
+- **SSRF** (server-side request forgery): your server is tricked into fetching an internal URL, such as the cloud metadata address. Only the cloud machine itself can reach this address, and it can hand out temporary keys. Fetch only from a fixed list of allowed destinations.
 
 SSRF is easier to understand with a picture. The attacker cannot reach the internal address, but your server can:
 
@@ -1599,7 +1599,7 @@ The page works as before, and the browser sends a report for each problem. A rea
 `report-uri` is the older way and still works widely. `report-to` is the newer one. Many sites send both.
 
 ## HSTS needs care
-The browser remembers HSTS for the full `max-age`, and you cannot reach into it. With `includeSubDomains`, an old internal tool that has only HTTP stops working. So start with 5 minutes, then a week, then a year. Add `preload` only when **every** subdomain has HTTPS, because removal from the browser lists takes a long time.
+The browser remembers HSTS for the full `max-age`, and you cannot reach into it. Sending `max-age=0` removes the rule, but only in browsers that visit your site again over HTTPS. With `includeSubDomains`, an old internal tool that has only HTTP stops working. So start with 5 minutes, then a week, then a year. Add `preload` only when **every** subdomain has HTTPS, because removal from the browser lists takes a long time.
 
 ## Check a site
 ```bash
@@ -2447,7 +2447,7 @@ class Hub:
             writer.transport.abort() if writer.transport.get_write_buffer_size() else writer.close()
 ```
 
-I started one client that reads and one that never does, and published 3,000 events of 4 KB. The silent client was removed at event 145, when the buffers and its queue of 50 were full. The healthy one received all 3,000.
+I started one client that reads and one that never does, and published 3,000 events of 4 KB. The silent client was removed at event 145, when the buffers and its queue (limited to 50 in this test) were full. The healthy one received all 3,000.
 
 Where to look in other languages:
 

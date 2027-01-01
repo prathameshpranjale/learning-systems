@@ -130,7 +130,7 @@ An **embedding** turns text into a list of numbers, so that texts with similar m
 | Measure | Notes |
 |---|---|
 | Cosine | Compares direction. The common default. |
-| Dot product | Same ranking as cosine when vectors are normalised |
+| Dot product | Same ranking as cosine when vectors are normalised, which means scaled to length 1 |
 | Euclidean | Straight-line distance |
 
 > You must embed documents and queries with the **same model**. If you change it, re-embed everything. Vectors from different models cannot be compared.
@@ -138,7 +138,7 @@ An **embedding** turns text into a list of numbers, so that texts with similar m
 ## Finding neighbours quickly
 Comparing a query with every vector is exact but slow at scale. **Approximate nearest neighbour (ANN)** indexes trade a little accuracy for a lot of speed.
 
-- **HNSW**: a layered graph. Fast with good recall. It jumps around, so vectors and links should all be in memory.
+- **HNSW**: a layered graph. Fast with good recall, which means that it finds most of the true neighbours. It jumps around, so vectors and links should all be in memory.
 - **IVF**: groups vectors into clusters and searches only the nearest few. Builds faster and reads whole lists, which suits a disk and compression. Needs tuning.
 
 > Neither index makes the vectors smaller. With 1,536 dimensions a vector has 6,144 bytes, and HNSW links with `M` = 16 add only about 128. The big saving comes from **compressed vectors**, shown below and in the lesson A vector index from the inside.
@@ -321,6 +321,8 @@ Tools include Ragas, DeepEval, Langfuse and LangSmith.
 Change prompt > Run evals in CI > Compare with baseline > Canary > Watch feedback > Add failures to evals
 ```
 
+**CI** is the system that runs tests automatically for each change. A **canary** release gives the new version to a small share of users first.
+
 Log the prompt version, model, retrieved chunk IDs, tokens, latency and user feedback. Mask personal data.
 
 > Interview story: "Recall@5 was 62%. I added hybrid search and a reranker, which gave 85%, and correct answers rose from 70% to 83%." Use your own real numbers. A measured change is far better than a list of tools.
@@ -355,7 +357,7 @@ Predict > Loss > Gradients > Update weights > Repeat
 One step by hand. The model is `y = w * x`, with w = 1, x = 2 and the correct answer 6:
 
 1. Prediction: 1 × 2 = 2. Squared loss: (2 − 6)² = 16.
-2. Gradient of the loss for w: 2 × (2 − 6) × 2 = −16.
+2. The **gradient** says how the loss changes when w grows a little: 2 × (2 − 6) × 2 = −16. It is negative, so a larger w makes the loss smaller.
 3. With learning rate 0.1: w = 1 − 0.1 × (−16) = 2.6.
 4. New prediction: 5.2. New loss: 0.64.
 
@@ -389,6 +391,8 @@ Round 5: train, train, train, train, *check
 | Underfitting (high bias) | Poor | Poor | Bigger model, better features, train longer |
 | Good fit | Good | Close to training | Keep it |
 | Overfitting (high variance) | Very good | Much worse | More data, regularisation, dropout, early stopping, simpler model |
+
+**Regularisation** adds a penalty for large weights, so that the model stays simple. **Dropout** switches off random neurons during training. Both are explained in the lesson Classic models and metrics interviewers still ask.
 
 Overfitting seen during training (example numbers). Training loss keeps falling, but validation loss turns up after epoch 3. **Early stopping** keeps the weights from epoch 3:
 

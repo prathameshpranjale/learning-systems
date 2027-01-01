@@ -2,7 +2,7 @@
 > Learn the patterns behind the problems that interviewers really ask, with tested templates in Python, Java and C++ and links to LeetCode.
 
 @@lesson How the coding round works, and how to find the pattern
-Nobody expects you to invent an algorithm in 45 minutes. You are expected to recognise a known pattern, build it cleanly and explain it. This lesson shows how the round runs. Each of the next lessons trains one pattern.
+Nobody expects you to invent an algorithm in 45 minutes. You are expected to recognise a known pattern, build it cleanly and explain it. This lesson shows how the round runs. Each of the next lessons trains one pattern. Costs are written with a large O: n is the number of items, O(n) means that the work grows in step with n, and O(n²) means that twice the items need about four times the work. O(1) means that the work does not grow.
 
 ## The 45 minutes
 | Minute | You do | What you say |
@@ -313,6 +313,11 @@ If sorting destroys something you need, such as the original index, use a hash m
 ## Template: all triplets with sum 0
 Sort, fix one number, and find the other two from both ends. If the sum is too small, only a larger left number can help. So all pairs with this left number are done, in one step.
 
+First the part with two pointers alone: a pair with a given sum.
+
+```viz twopointers
+```
+
 ```python
 def three_sum(nums: list[int]) -> list[list[int]]:
     a = sorted(nums)
@@ -479,7 +484,7 @@ Fix: Export both sorted by ID and read them with one pointer each. The smaller I
 A list of n items has about n²/2 subarrays. A sliding window looks at only 2n of them, because both edges move only to the right.
 
 ## How to recognise it
-- The question is about a **contiguous** part: a subarray or a substring.
+- The question is about a **contiguous** part, which means items side by side without a gap: a subarray or a substring.
 - It asks for the longest, the shortest or the number of such parts.
 - The condition is **monotonic**: if a window is bad, every larger window around it is bad too. Or: if it is good, every larger one is good.
 
@@ -495,6 +500,11 @@ The third point decides. "Sum at most k" is monotonic if all numbers are positiv
 
 ## Template: the longest valid window
 Longest part of a text with at most k different letters. This is the frame for most of the problems below. Only `add`, `remove` and `bad` change.
+
+Step through it and watch both edges.
+
+```viz slidingwindow
+```
 
 ```python
 from collections import defaultdict
@@ -658,6 +668,11 @@ Store **indexes**, not values. An index gives you the value, and also the distan
 ## Template: the next larger element
 For each day: how many days until a warmer one? The stack holds the days that still wait. Their temperatures never rise from bottom to top.
 
+Watch who waits, and who gets an answer.
+
+```viz monostack
+```
+
 ```python
 def daily_temperatures(t: list[int]) -> list[int]:
     result = [0] * len(t)
@@ -811,6 +826,11 @@ Binary search is not about sorted arrays. It is about a row of answers that look
 
 ## Template: the first yes
 Learn exactly one version. This one finds the first value in `lo … hi` where `ok` is true. If nothing is true, it returns `hi`. So `hi` is either known to be good, or it means "not found".
+
+Here the question is: is this number at least x?
+
+```viz binarysearch
+```
 
 ```python
 def first_true(lo: int, hi: int, ok) -> int:
@@ -1044,6 +1064,11 @@ Draw three nodes and the arrows before you write. Then number the arrows in the 
 
 ## Template: reverse a range
 Reverse the nodes from place `left` to place `right`. The node `before` stays fixed. Each step takes the node behind `cur` and puts it to the front of the range.
+
+Follow the three changed arrows of each step.
+
+```viz listreverse
+```
 
 ```python
 class Node:
@@ -1308,10 +1333,17 @@ Almost every tree problem is one short recursion. The hard part is not the code.
 | Distance from a node, also upwards | Add links to the parents, then BFS |
 | Build, copy or save a tree | Preorder with marks for empty places |
 
+Four words that you need here: **BFS** (breadth-first search) visits level by level. **DFS** (depth-first search) follows one branch to its end first. **Preorder** visits the node, then its left side, then its right side. **Inorder** visits the left side, the node, then the right side, and in a search tree this gives the values in sorted order.
+
 Two directions exist. Information from **above** (a range, a sum so far) goes into the parameters. Information from **below** (a height, a best path) comes back as the return value.
 
 ## Template: return one thing, update another
 **Diameter:** the longest path between two nodes, counted in edges. The path may turn at any node. But a parent can only continue a path that goes **down on one side**. So the function returns the height, and updates the best left + right on the way.
+
+Watch the two numbers: what a node returns, and the best so far.
+
+```viz treereturn
+```
 
 ```python
 class Node:
@@ -1783,6 +1815,11 @@ A heap answers only one question: what is the smallest element now? It does so i
 ## Template: the k largest
 It sounds wrong at first: for the k **largest** you need a **min**-heap. Its top is the weakest of the current winners, and this is the one that has to go.
 
+Step through it and watch the top.
+
+```viz topkheap
+```
+
 ```python
 import heapq
 
@@ -2122,6 +2159,11 @@ The rule `not used[i - 1]` is a common follow-up question. It allows the second 
 
 **Better.** Each row has exactly one queen, so choose a column **per row**. The check must be O(1). All cells on one diagonal have the same `row - col`, and on the other the same `row + col`. So three sets are enough.
 
+Watch the search until the first solution.
+
+```viz queens
+```
+
 ```python
 def solve(n: int):
     cols, down, up = set(), set(), set()
@@ -2203,6 +2245,11 @@ Many graph problems never say the word "graph". They show a grid, a list of word
 | Steps with different costs | Not BFS. See the lesson on shortest paths |
 
 **Why is BFS the shortest?** It visits everything at distance 1 before anything at distance 2. So the first arrival is the best. DFS runs deep into one direction and can arrive by a long way first.
+
+Run both on the same grid.
+
+```viz bfsdfs
+```
 
 ## Template: BFS from many starts
 Rotting Oranges: a fresh orange rots one minute after a neighbour. 2 is rotten, 1 is fresh, 0 is empty. After how many minutes are all rotten?
@@ -2507,7 +2554,7 @@ int main() {
 }
 ```
 
-Cost: O(V + E). If the queue holds more than one node at some moment, there is more than one correct order. All nodes in the queue at the same time could run in parallel.
+Cost: O(V + E), where V is the number of nodes and E the number of edges. If the queue holds more than one node at some moment, there is more than one correct order. All nodes in the queue at the same time could run in parallel.
 
 ## Worked problem: Alien Dictionary
 **Task.** The words `wrt, wrf, er, ett, rftt` are sorted by an unknown alphabet. Find the order of the letters.
@@ -2764,6 +2811,11 @@ The cost of a path need not be a sum. "The smallest possible largest step" works
 
 ## Template: Dijkstra
 Take the nearest open node. Its distance is final, because every other way would go through a node that is already farther away. That argument needs costs that are **not negative**.
+
+Watch what is in the heap, and when a number becomes final.
+
+```viz dijkstra
+```
 
 ```python
 import heapq
@@ -3201,6 +3253,11 @@ If a solution with one index needs to know something about the past, that someth
 
 Row 0 and column 0 are the start: from an empty word, j inserts are needed. Only the row above is used, so one row is enough.
 
+Here is the full table, cell by cell.
+
+```viz editdistance
+```
+
 ```python
 def edit_distance(a: str, b: str) -> int:
     row = list(range(len(b) + 1))           # from "" to each prefix of b
@@ -3409,6 +3466,11 @@ This is the pattern of nearly every greedy proof: *take a best solution, exchang
 **And how do you see that a rule is wrong?** Search for a small counterexample. "Take the shortest meeting first" fails for (1, 5), (4, 7), (6, 10): the short one in the middle blocks two others.
 
 ## Template: merge, and choose without overlap
+To merge, sort by start. Then compare each interval only with the last result.
+
+```viz mergeintervals
+```
+
 ```python
 def merge(intervals):
     out = []

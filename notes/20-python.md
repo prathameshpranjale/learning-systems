@@ -488,7 +488,7 @@ Problem: The median time was 20 ms, but some requests took 200 ms more. The slow
 Fix: Log the duration with `gc.callbacks` to prove it. After loading the app, call `gc.collect()` and `gc.freeze()`. Raise the first threshold. Make the parent link weak, so that counting alone frees the tree.
 Problem: A worker's memory rose during error peaks. The code kept the last 1,000 exceptions in a list for a status page. Each exception has a traceback, the traceback holds the frames, and the frames hold all local variables, including request bodies.
 Fix: Store text, not the exception: `traceback.format_exception(e)`. If you must keep the object, use `e.with_traceback(None)`.
-Story: Close, a software company, froze start-up objects and raised the threshold from 700 to 50,000. Collector time fell from about 3% to about 0.5% of run time, and p95 latency improved by 80 to 100 ms. | https://making.close.com/posts/taming-the-python-gc/
+Story: Close, a software company, froze start-up objects and raised the threshold from 700 to 50,000. Collector time fell from about 3% to about 0.5% of run time, and p95 latency (the time that 95% of the requests stay under) improved by 80 to 100 ms. | https://making.close.com/posts/taming-the-python-gc/
 ```
 @@lesson Where the memory goes: pymalloc, slots and leaks
 A server with 100 MB of real data can use 800 MB in Python. To know why, look at three things: how CPython asks for memory, how large objects are, and who still holds them.
@@ -611,7 +611,7 @@ A `list` is one block of memory with 8-byte pointers next to each other. The obj
 pointers: *→ "tea", *→ "milk", *→ "rice", spare
 ```
 
-- `items[2]` is a calculation: start + 2 × 8. So it is O(1), for any length.
+- `items[2]` is a calculation: start + 2 × 8. So it is **O(1)**: the time is the same for any length. **O(n)** means that the time grows with the number of items n, and O(log n) that it grows only a little: double the items, one more step.
 - `append` writes into a **spare** place. If no spare place is left, the list must grow.
 
 Growing means: ask for a larger block and, if it cannot be extended in place, copy all pointers. To avoid this on each append, CPython takes about one eighth more than needed. These are the real capacities while appending one item at a time:
@@ -1957,7 +1957,7 @@ Between check and act there must be no `await`, or you need an `asyncio.Lock`. W
 
 ```real
 Where: A chat service in Python answers many users at the same time. Each request reads the user's profile through a shared pool of Redis connections.
-Problem: The p99 latency jumped every few minutes for all users. One endpoint checked passwords with bcrypt, a slow hash function (300 ms of calculation on purpose) directly in an `async def`. During a login wave, the loop stood still.
+Problem: The p99 latency (the time that 99% of the requests stay under) jumped every few minutes for all users. One endpoint checked passwords with bcrypt, a slow hash function (300 ms of calculation on purpose) directly in an `async def`. During a login wave, the loop stood still.
 Fix: `await asyncio.to_thread(check_password, ...)`. The Python package `bcrypt` releases the GIL while it calculates. Add an alert on loop lag above 100 ms.
 Problem: Mails were sometimes never sent, without an error in the log. The task was created without keeping a reference, and its exception was never read.
 Fix: Put background tasks into a set and remove them with `add_done_callback`. For work that must happen, do not use a task in memory at all. Use a queue or an outbox table.
@@ -2390,7 +2390,7 @@ A request needs 40 ms: 10 ms of CPU and 30 ms of waiting for the database. The p
 
 1. **Limit by CPU:** one process uses at most one core, because of the GIL. 1,000 / 10 = 100 requests per second for each process.
 2. **Processes:** 4, one for each core. Maximum 400 per second. Plan for 60%: **240 per second**, so 60 for each process.
-3. **Threads:** by Little's law, 60 × 0.04 s = 2.4 requests are in progress in each process. Peaks need more, so take 8 threads.
+3. **Threads:** by Little's law (requests in progress = requests per second × seconds for each), 60 × 0.04 s = 2.4 requests are in progress in each process. Peaks need more, so take 8 threads.
 4. **Memory:** 4 × 250 MB = 1 GB, plus reserve for peaks. Limit the pod to 1.5 GB.
 
 gunicorn's rule of thumb is `2 × cores + 1` for `sync` workers. It assumes that a worker waits about half of the time. Do not use it without a look at your own ratio of CPU and waiting.

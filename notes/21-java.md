@@ -334,7 +334,7 @@ A loop with `System.nanoTime()` around it lies. The first turns are interpreted,
 
 ```real
 Where: The payment API of a food app, 12 pods, 1 CPU each. Median 8 ms when warm. Deployments happen at noon, before the lunch peak.
-Problem: For about 90 seconds after each release the p99 rose from 40 ms to 1.8 s, and some calls ran into the 2 s timeout. Each new pod got one twelfth of the traffic while its code was still interpreted and the compiler threads used most of its only CPU.
+Problem: For about 90 seconds after each release the p99 (the time that 99% of the requests stay under) rose from 40 ms to 1.8 s, and some calls ran into the 2 s timeout. Each new pod got one twelfth of the traffic while its code was still interpreted and the compiler threads used most of its only CPU.
 Fix: Send a few hundred realistic requests to the pod itself before the readiness probe says yes. Replace one pod at a time, and let the balancer increase its share over a minute. Allow a higher CPU limit during the start.
 Problem: A hot method became slower on one day of the week, with no release. On that day, a third discount type was active, so the call in the central loop had three possible classes and was not inlined any more.
 Fix: Confirm it with a profiler (async-profiler shows `itable stub` or `vtable stub`), then move the decision out of the inner loop: pick the discount once per order, not once per item.
@@ -695,7 +695,7 @@ HotSpot has several collectors because three goals fight with each other. You ca
 |---|---|---|---|
 | **Serial** | `-XX:+UseSerialGC` | One thread does all the work, everything stops | Heaps up to about 100 MB, one CPU, small tools |
 | **Parallel** | `-XX:+UseParallelGC` | Many threads, everything stops. Long full collections | Batch jobs where only the total time counts |
-| **G1** | default | Many short pauses with a goal of 200 ms | Most services, heaps of some GB |
+| **G1** | default. Up to Java 26, Serial below 2 CPUs or 1,792 MB | Many short pauses with a goal of 200 ms | Most services, heaps of some GB |
 | **ZGC** | `-XX:+UseZGC` | Usually below 1 ms, for any heap size up to 16 TB | Latency goals, large heaps |
 | **Shenandoah** | `-XX:+UseShenandoahGC` | Around 1 to 10 ms | Similar goals. Not in Oracle's builds, but in many others |
 | Epsilon | experimental | Never collects | Tests and very short programs |
@@ -1420,7 +1420,7 @@ Nearly half of the entries are gone, `size` is wrong too, and there was **no exc
 ## ConcurrentHashMap: no lock to read, one bucket to write
 | Case in `put` | What happens |
 |---|---|
-| Table does not exist | One thread creates it, chosen by compare-and-swap (CAS) |
+| Table does not exist | One thread creates it, chosen by compare-and-swap (**CAS**): one step of the CPU that writes only if the old value is still there |
 | Bucket is empty | CAS puts the node in. **No lock** |
 | Bucket is being moved by a resize | The thread **helps to move** a group of at least 16 buckets, then tries again |
 | Bucket has nodes | `synchronized` on the **first node** of this bucket. Other buckets are free |
@@ -1499,7 +1499,7 @@ Story: A race on a plain `HashMap` used as a cache was analysed in 2009. In the 
 ```
 
 @@lesson The other collections, and how to choose
-All list, set, map and queue classes are built from three ideas: an **array** that grows, **nodes** with references, or a **tree**. Know the idea and you know the cost of each operation.
+All list, set, map and queue classes are built from three ideas: an **array** that grows, **nodes** with references, or a **tree**. Know the idea and you know the cost of each operation. In the table, O(1) means the same time for any size, O(n) means that the time grows with the number of elements n, and O(log n) means one more step when n doubles.
 
 | Class | Built from | Get | Add | Remove | Order |
 |---|---|---|---|---|---|
@@ -1959,7 +1959,7 @@ Where: The stock service of a shop. Counters for metrics, a cache of settings, a
 Problem: The settings were loaded again by a timer thread into a normal field. On the test system the change was visible at once. In production, one worker loop used the old value for days.
 Fix: Make the settings an immutable record and hold it in a `volatile` field. The timer replaces the whole object, and readers see either the old one or the new one, never a mix.
 Problem: Under load, p99 rose to 900 ms with CPU at 30%. Thread dumps showed 180 threads `BLOCKED (on object monitor)` at one `synchronized` method, which wrote a line to a remote log inside the lock.
-Fix: Hold the lock only for the change in memory, and send the log afterwards from a queue. Measure with JFR: the event `jdk.JavaMonitorEnter` lists each long wait together with the place in the code.
+Fix: Hold the lock only for the change in memory, and send the log afterwards from a queue. Measure with JFR (Java Flight Recorder, the event recorder inside the JVM): the event `jdk.JavaMonitorEnter` lists each long wait together with the place in the code.
 ```
 
 @@lesson Executors, futures and the ways they fail silently
@@ -2664,7 +2664,7 @@ Database | the real work, usually most of the time
 
 On the way back, the object becomes JSON. If a method throws, `@RestControllerAdvice` turns the exception into a status and a body.
 
-Little's law connects the layers. At 500 requests per second and 80 ms each, 40 threads are busy. If the database becomes slow and a request takes 1 s, 500 threads are needed. Only 200 exist, so 300 requests per second pile up, although the CPU sleeps.
+Little's law connects the layers: busy threads = requests per second × seconds for each request. At 500 requests per second and 80 ms each, 40 threads are busy. If the database becomes slow and a request takes 1 s, 500 threads are needed. Only 200 exist, so 300 requests per second pile up, although the CPU sleeps.
 
 ## Configuration
 Later sources win: `application.yml` in the jar, then `application-prod.yml`, then environment variables, then command-line arguments. `SPRING_DATASOURCE_URL` sets `spring.datasource.url`. Bind groups of settings to a record with `@ConfigurationProperties` and `@Validated`. The service then refuses to start with a wrong value, and that is better than failing at night.
@@ -4742,7 +4742,7 @@ The cost depends on the survivors, not on the garbage.
 
 I see it in the used heap after full collections: it rises steadily. Then I take a heap dump, sort by retained size and follow the path to the GC root.
 ? {2-3} Compare G1 and ZGC. When do you change?
-! G1 splits the heap into regions and collects in short stops, with a goal of 200 ms. It is the default and right for most services. ZGC does nearly all work while the program runs, with pauses usually below a millisecond at any heap size.
+! G1 splits the heap into regions and collects in short stops, with a goal of 200 ms. It is the default and right for most services. Only up to Java 26, the JVM picks Serial below 2 CPUs or 1,792 MB. ZGC does nearly all work while the program runs, with pauses usually below a millisecond at any heap size.
 
 ZGC needs more CPU and memory. I change when the p99 goal is strict and the GC log proves that pauses are the reason. For a batch job I would take Parallel.
 ? {2-3} How do you read a GC log?

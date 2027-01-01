@@ -1,6 +1,6 @@
 (function () {
   const T = window.TOPICS, KEY = 'interview-prep', $ = (s, r) => (r || document).querySelector(s), main = $('#main'), nav = $('#nav');
-  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, solved: {}, known: {}, tests: [] }, load());
+  const S = Object.assign({ read: {}, quiz: {}, wrong: {}, qa: {}, sql: {}, solved: {}, known: {}, due: {}, tests: [] }, load());
   let timer = null, keys = null, level = 'all', hot = false, started = false;
   const calm = !window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -61,7 +61,7 @@
     const item = (h, k, i, l, z) => `<a class="item" href="${h}" data-k="${k}"${z ? ` data-zone="${z}"` : ''}>${ic(i)}<span>${l}</span><span class="n"></span></a>`;
     nav.innerHTML = `<a class="brand" href="#/">${LOGO}<span>Learning Systems</span></a><div class="menu">` + item('#/', '', 'house', 'Home') +
       PLAN.map(([name, ts]) => { const [wk, about] = name.split(': '); return `<details class="wk"><summary>${ic('chevron-right')}<span><b>${cap(about)}</b><small>${wk}</small></span><span class="n"></span></summary><div>${ts.map(t => item('#/t/' + t.id, t.id, t.id, esc(short(t)), zone(t))).join('')}</div></details>`; }).join('') +
-      '<h2>Explore</h2>' + item('#/map', 'map', 'waypoints', 'Concept map') + '<h2>Practice</h2>' + item('#/problems', 'problems', 'list-checks', 'Coding problems') + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
+      '<h2>Explore</h2>' + item('#/map', 'map', 'waypoints', 'Concept map') + '<h2>Practice</h2>' + item('#/review', 'review', 'calendar-check', 'Daily review') + item('#/problems', 'problems', 'list-checks', 'Coding problems') + item('#/lab/0', 'lab', 'table', 'SQL lab') + item('#/test', 'test', 'timer', 'Mock test') + item('#/mistakes', 'mistakes', 'rotate-ccw', 'My mistakes') + '</div>';
   }
   const cap = s => s[0].toUpperCase() + s.slice(1);
   function drawNav(cur) {
@@ -74,7 +74,7 @@
         const p = pct(t), v = $('.v', n); a.classList.toggle('full', p === 100);
         if (!v) n.innerHTML = ring(p) + ic('check') + '<span class="sr"></span>'; else { v.style.strokeDashoffset = 100 - p; p ? v.removeAttribute('opacity') : v.setAttribute('opacity', 0); }
         $('.sr', n).textContent = `${readCount(t)} of ${t.lessons.length} lessons read`; a.title = $('.sr', n).textContent;
-      } else n.textContent = k === 'map' ? known(CIDS) + '/' + CIDS.length : k === 'problems' ? solved(ALL) + '/' + ALL.length : k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
+      } else n.textContent = k === 'map' ? known(CIDS) + '/' + CIDS.length : k === 'review' ? dueNow().length || '' : k === 'problems' ? solved(ALL) + '/' + ALL.length : k === 'lab' ? Object.keys(S.sql).length + '/' + LAB.tasks.length : k === 'mistakes' ? Object.keys(S.wrong).length || '' : '';
     });
     nav.querySelectorAll('.wk').forEach((d, i) => {
       const ts = PLAN[i][1], n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0);
@@ -96,16 +96,17 @@
   function home() {
     const next = nextUp(), all = ORDER.reduce((n, t) => n + minutes(t), 0), left = ORDER.reduce((n, t) => n + minutes(t, true), 0);
     const total = ORDER.reduce((n, t) => n + t.lessons.length, 0), read = ORDER.reduce((n, t) => n + readCount(t), 0), last = S.tests[S.tests.length - 1], wrong = Object.keys(S.wrong).length;
+    const due = dueNow().length, cur = Math.max(0, PLAN.findIndex(p => next && p[1].includes(next[0]))), weeks = PLAN.map(([name, ts]) => {
+      const [wk, about] = name.split(': '), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0), rest = ts.reduce((a, t) => a + minutes(t, true), 0), now = next && ts.includes(next[0]);
+      return `<li class="${n === m ? 'full' : now ? 'now' : ''}"><i class="dot">${n === m ? ic('check') : ''}</i><div class="wk1"><small>${wk}</small><h3>${cap(about)}</h3></div><p class="chips">${ts.map(t => { const q = S.quiz[t.id]; return `<a class="chip" data-zone="${zone(t)}" href="#/t/${t.id}">${ic(t.id)}${esc(short(t))}${q ? `<small>quiz ${q.best}/${q.total}</small>` : ''}</a>`; }).join('')}</p><p class="wr"><b>${rest ? hours(rest) + (n ? ' left' : '') : 'All read'}</b><span>${n} of ${m} lessons</span></p></li>`;
+    });
     const row = id => { const t = T.find(x => x.id === id); if (!t) return ''; const p = pct(t), now = next && next[0] === t; return `<a class="node${p === 100 ? ' full' : ''}${now ? ' now' : ''}" href="#/t/${t.id}">${ic(t.id)}<span>${esc(short(t))}${now ? `<small>${read ? 'You are here' : 'Start here'}</small>` : ''}</span><em>${p === 100 ? ic('check') : readCount(t) + '/' + t.lessons.length}</em></a>`; };
     main.innerHTML = `<section class="stage"><div class="intro"><div><h1>Learn how systems work</h1><p>From the first packet on the wire to a design you can defend in an interview. Read a lesson, take the quiz, explain it aloud.</p>
       ${next ? `<a class="cta" data-zone="${zone(next[0])}" href="#/t/${next[0].id}/${next[1]}"><span class="tile">${ic(next[0].id)}</span><span><small>${read ? 'Continue with' : 'Start with'} ${esc(short(next[0]))}</small><b>${esc(next[0].lessons[next[1]].title)}</b></span><span class="go">${ic('arrow-right')}</span></a>` : `<a class="cta" href="#/test"><span class="tile">${ic('graduation-cap')}</span><span><small>You have read every lesson</small><b>Take a mock test</b></span><span class="go">${ic('arrow-right')}</span></a>`}</div>
       <div class="total">${ring(read / total * 100)}<p><b>${read && read < total / 100 ? '<1' : Math.floor(read / total * 100)}%</b><span>${read} of ${total} lessons</span></p><p class="left">${left ? `About ${hours(left)} of reading ${read ? 'left' : 'in all'}` : 'All lessons read'}</p></div></div>
       <div class="map" role="group" aria-label="All topics as one system">${MAP.map(([k, l, ids]) => { const ts = ids.map(id => T.find(x => x.id === id)).filter(Boolean), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0); return `<section class="zone z-${k}" data-zone="${k}"><h2>${l}<span>${Math.floor(n / m * 100)}%</span></h2><div>${ids.map(row).join('')}</div><i class="meter"><i style="width:${n / m * 100}%"></i></i></section>`; }).join('')}</div></section>
-      <h2 class="big">Your plan</h2><p class="lead">${left === all ? 'An hour a day covers the reading in about twelve weeks. Coding problems need extra time.' : left ? 'Go in this order. Each week builds on the one before.' : 'You finished the whole plan.'}</p><ol class="plan">` +
-      PLAN.map(([name, ts]) => {
-        const [wk, about] = name.split(': '), n = ts.reduce((a, t) => a + readCount(t), 0), m = ts.reduce((a, t) => a + t.lessons.length, 0), rest = ts.reduce((a, t) => a + minutes(t, true), 0), now = next && ts.includes(next[0]);
-        return `<li class="${n === m ? 'full' : now ? 'now' : ''}"><i class="dot">${n === m ? ic('check') : ''}</i><div class="wk1"><small>${wk}</small><h3>${cap(about)}</h3></div><p class="chips">${ts.map(t => { const q = S.quiz[t.id]; return `<a class="chip" data-zone="${zone(t)}" href="#/t/${t.id}">${ic(t.id)}${esc(short(t))}${q ? `<small>quiz ${q.best}/${q.total}</small>` : ''}</a>`; }).join('')}</p><p class="wr"><b>${rest ? hours(rest) + (n ? ' left' : '') : 'All read'}</b><span>${n} of ${m} lessons</span></p></li>`;
-      }).join('') + `</ol><h2 class="big">Explore and practice</h2><div class="trio four">
+      ${due ? `<a class="duebar" href="#/review"><span class="tile">${ic('calendar-check')}</span><span><b>${plural(due, 'question')} to review today</b><small>They come back just before you would forget them.</small></span>${ic('arrow-right')}</a>` : ''}<h2 class="big">Your plan</h2><p class="lead">${left === all ? 'An hour a day covers the reading in about twelve weeks. Coding problems need extra time.' : left ? 'This is your part now. Each part builds on the one before.' : 'You finished the whole plan.'}</p><ol class="plan">` +
+      weeks[cur] + `</ol><details class="allweeks"><summary>See the whole plan: ${weeks.length} parts</summary><ol class="plan">${weeks.join('')}</ol></details><h2 class="big">Explore and practice</h2><div class="trio four">
       <a class="pcard wide" data-zone="whole" href="#/map"><span class="tile">${ic('waypoints')}</span><b>Concept map</b><span>Every topic as a few clear steps. Open an idea, see what comes before it, and go as deep as you like, with code in five languages.</span><em>${known(CIDS)} of ${CIDS.length} understood</em></a>
       <a class="pcard" data-zone="code" href="#/problems"><span class="tile">${ic('list-checks')}</span><b>Coding problems</b><span>LeetCode problems by pattern, with the key idea of each.</span><em>${solved(ALL)} of ${ALL.length} solved</em></a>
       <a class="pcard" data-zone="data" href="#/lab/0"><span class="tile">${ic('table')}</span><b>SQL lab</b><span>Write real queries against a small shop database in your browser.</span><em>${Object.keys(S.sql).length} of ${LAB.tasks.length} tasks solved</em></a>
@@ -113,7 +114,7 @@
       <a class="pcard" data-zone="ai" href="#/mistakes"><span class="tile">${ic('rotate-ccw')}</span><b>My mistakes</b><span>Questions you got wrong, until you answer them correctly.</span><em>${wrong ? plural(wrong, 'question') + ' to review' : 'Nothing to review'}</em></a></div>`;
   }
 
-  const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/concepts', 'Concepts', inTopic(t).length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
+  const tabs = (t, tab) => `<div class="tabs">${[['', 'Lessons', t.lessons.length], ...(t.lessons.some(l => l.b) ? [['/plain', 'In plain words']] : []), ['/quiz', 'Quiz', t.quiz.length], ['/qa', 'Interview questions', t.qa.length], ['/concepts', 'Concepts', inTopic(t).length], ['/real', 'Real world']].map(([p, l, n]) => `<a href="#/t/${t.id}${p}"${tab === l ? ' aria-current="page"' : ''}>${l}${n ? ` <small>${n}</small>` : ''}</a>`).join('')}</div>`;
   const head = (t, tab) => `<header class="mini"><span class="tile">${ic(t.id)}</span><h1 class="small">${esc(t.title)}</h1></header>${tabs(t, tab)}`;
 
   // One row per problem. home: where a task lives that is not on LeetCode.
@@ -166,21 +167,80 @@
   function topic(t) {
     const o = order(t), next = o.find(i => !S.read[t.id + '/' + i]), n = readCount(t), q = S.quiz[t.id];
     main.innerHTML = `<header class="hero">${ic(t.id)}<div><span class="tile">${ic(t.id)}</span><h1>${esc(t.title)}</h1><p>${esc(t.summary)}</p>
-      ${next === undefined ? `<a class="btn primary" href="#/t/${t.id}/quiz">Take the quiz${ic('arrow-right')}</a>` : `<a class="btn primary" href="#/t/${t.id}/${next}">${n ? 'Continue' : 'Start'} with lesson ${o.indexOf(next) + 1}${ic('arrow-right')}</a>`}</div>
+      <p class="two-btn">${next === undefined ? `<a class="btn primary" href="#/t/${t.id}/quiz">Take the quiz${ic('arrow-right')}</a>` : `<a class="btn primary" href="#/t/${t.id}/${next}">${n ? 'Continue' : 'Start'} with lesson ${o.indexOf(next) + 1}${ic('arrow-right')}</a>`}${t.lessons.some(l => l.b) ? ` <a class="btn" href="#/t/${t.id}/plain">${ic('message-circle')}Get the idea first</a>` : ''}</p></div>
       <dl><div><dt>Read</dt><dd>${n}<small> of ${t.lessons.length}</small></dd></div><div><dt>${n ? 'Time left' : 'Time'}</dt><dd>${next === undefined ? '0 min' : hours(minutes(t, true))}</dd></div><div><dt>Best quiz</dt><dd>${q ? `${q.best}<small> of ${q.total}</small>` : '<small>Not taken</small>'}</dd></div></dl><i class="meter"><i style="width:${pct(t)}%"></i></i></header>${tabs(t, 'Lessons')}<ol class="rows num">` + o.map((i, at) => { const l = t.lessons[i], r = S.read[t.id + '/' + i]; return `<li><a href="#/t/${t.id}/${i}"${i === next ? ' class="next"' : r ? ' class="done"' : ''}><span class="no">${r ? ic('check') + '<span class="sr">Read</span>' : at + 1}</span><span class="t">${esc(l.title)}</span><span class="r">${i === next ? `<b>${n ? 'Next' : 'Start here'}</b>` : ''}${l.minutes} min</span></a></li>`; }).join('') + '</ol>';
   }
 
   function lesson(t, i) {
     const l = t.lessons[i], k = t.id + '/' + i, o = order(t), at = o.indexOf(i), nx = o[at + 1], pv = o[at - 1], end = nx === undefined;
     const side = (h, c, a, b) => `<a class="${c}" href="${h}"${c === 'fwd' ? ' id="next"' : ''}>${c === 'fwd' ? '' : ic('arrow-left')}<span><small>${a}</small><b>${esc(b)}</b></span>${c === 'fwd' ? ic('arrow-right') : ''}</a>`;
-    main.innerHTML = `<article class="read"><header class="lh"><h1>${esc(l.title)}</h1><div class="meta"><span>${ic('book-open')}Lesson ${at + 1} of ${t.lessons.length}</span><span>${ic('clock')}${l.minutes} min</span><span class="isread">${ic('circle-check')}Read</span></div></header>${l.html}<div class="foot"><button type="button" id="mark"></button><div class="steps">${pv === undefined ? side('#/t/' + t.id, 'back', 'All lessons', short(t)) : side(`#/t/${t.id}/${pv}`, 'back', 'Previous', t.lessons[pv].title)}${end ? side(`#/t/${t.id}/quiz`, 'fwd', 'Finished? Test yourself', 'Take the quiz') : side(`#/t/${t.id}/${nx}`, 'fwd', 'Next', t.lessons[nx].title)}</div></div></article>`;
+    main.innerHTML = `<article class="read"><header class="lh"><h1>${esc(l.title)}</h1><div class="meta"><span>${ic('book-open')}Lesson ${at + 1} of ${t.lessons.length}</span><span>${ic('clock')}${l.minutes} min</span><span class="isread">${ic('circle-check')}Read</span></div></header>${l.b ? brief(l.b) + '<p class="fullhead"><span>The full lesson</span></p>' : ''}${l.html}${l.b ? recall(t, l.b) : ''}<div class="foot"><button type="button" id="mark"></button><div class="steps">${pv === undefined ? side('#/t/' + t.id, 'back', 'All lessons', short(t)) : side(`#/t/${t.id}/${pv}`, 'back', 'Previous', t.lessons[pv].title)}${end ? side(`#/t/${t.id}/quiz`, 'fwd', 'Finished? Test yourself', 'Take the quiz') : side(`#/t/${t.id}/${nx}`, 'fwd', 'Next', t.lessons[nx].title)}</div></div></article>`;
     const b = $('#mark'), lab = () => { const r = !!S.read[k]; b.innerHTML = ic(r ? 'circle-check' : 'check') + (r ? 'Read. Mark as unread' : 'Mark as read'); b.classList.toggle('on', r); $('.isread').hidden = !r; };
     VIZ.mount(main); lessonProbs(t, l);
     if (isMock(l)) hideAnswers();
-    langTabs(); contents(); stories(); tools(); lessonConcepts(k); keywords($('.read'), t.id);
+    langTabs(); contents(); stories(); tools(); lessonConcepts(k); keywords($('.read'), t.id); players(); if (l.b) bindAsks(pool([t]).filter((q, n) => l.b.q.includes(n)), t.id);
     lab();
     b.onclick = () => { S.read[k] ? delete S.read[k] : S.read[k] = 1; save(); lab(); drawNav(t.id); };
     $('#next').onclick = () => { S.read[k] = 1; save(); };
+  }
+
+  // ---------- Plain words ----------
+  // The brief of a lesson: one simple paragraph and a short story in pictures. Each frame says what you see, and what it really is.
+  const story = b => `<div class="story3"><p class="sttl">${b.t}</p><ol style="--n:${b.f.length}">${b.f.map(([p, see, real]) => `<li><div class="scene">${p}</div><p>${see}</p>${real ? `<p class="really">${real}</p>` : ''}</li>`).join('')}</ol>${b.x ? `<p class="breaks"><b>Where the comparison stops.</b> ${b.x}</p>` : ''}</div>`;
+  const brief = b => `<section class="brief" aria-label="In plain words"><p class="bh">In plain words</p><p class="bs">${b.s}</p>${story(b)}</section>`;
+  const points = b => `<ol class="points">${b.r.map(x => `<li>${x}</li>`).join('')}</ol>`;
+  const recall = (t, b) => `<section class="recall"><p class="bh">Remember these three</p>${points(b)}${b.q.length ? `<p class="bh">Quick check</p><div class="asks">${b.q.map(n => ask(t.quiz[n], t.id + '/' + n)).join('')}</div>` : ''}</section>`;
+  // One question on its own, answered in place. It comes back in the daily review: later and later when you know it, tomorrow when you do not.
+  const ask = (q, key) => `<div class="ask" data-q="${key}"><p class="q">${q.q}</p><div class="opts">${shuffle([0, 1, 2, 3]).map(o => `<button type="button" class="opt" data-o="${o}"><span>${q.o[o]}</span></button>`).join('')}</div><div class="fb" role="status"></div></div>`;
+  const WAIT = [1, 3, 7, 21, 60], today = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 6e4) / 864e5); };
+  const dueNow = () => pool(T).filter(q => S.due[q.key] && S.due[q.key][1] <= today());
+  function bindAsks(qs, cur, after) {
+    qs.forEach(q => {
+      const box = $(`.ask[data-q="${q.key}"]`), bs = [...box.querySelectorAll('.opt')];
+      bs.forEach(b => b.onclick = () => {
+        const o = +b.dataset.o, right = o === q.a, d = S.due[q.key], n = right ? d ? Math.min(d[0] + (d[1] <= today() ? 1 : 0), 4) : 1 : 0;
+        S.due[q.key] = [n, today() + WAIT[n]]; if (right) delete S.wrong[q.key]; else S.wrong[q.key] = 1; save(); drawNav(cur);
+        bs.forEach(x => { x.disabled = true; x.classList.toggle('ok', +x.dataset.o === q.a); x.classList.toggle('no', x === b && !right); });
+        $('.fb', box).innerHTML = `<div class="exp ${right ? 'yes' : 'nope'}">${ic(right ? 'circle-check' : 'lightbulb')}<div><strong>${right ? 'Correct.' : 'Not quite.'}</strong> ${q.e} <small>You see this question again ${WAIT[n] === 1 ? 'tomorrow' : `in ${WAIT[n]} days`}.</small></div></div>`;
+        after && after();
+      });
+    });
+  }
+  function review() {
+    const all = dueNow(), qs = shuffle(all).slice(0, 10), later = Object.values(S.due).map(d => d[1]).filter(d => d > today()), next = later.length ? Math.min(...later) - today() : 0;
+    main.innerHTML = `<h1>Daily review</h1><p class="lead">Questions from your lessons come back just before you would forget them. Ten at most, about five minutes.</p>` + (qs.length ? `<p class="pcount">${plural(all.length, 'question')} due${all.length > 10 ? ', ten of them now' : ''}</p><div class="asks">${qs.map(q => ask(q, q.key)).join('')}</div><p class="act" id="more"></p>`
+      : `<div class="empty"><span class="tile">${ic('circle-check')}</span><h2>Nothing is due today</h2><p>${next ? `The next question comes ${next === 1 ? 'tomorrow' : `in ${next} days`}.` : 'Answer the quick check at the end of a lesson. Its questions then come back here.'}</p><a class="btn primary" href="${nextUp() ? `#/t/${nextUp()[0].id}/${nextUp()[1]}` : '#/test'}">${nextUp() ? 'Go to your next lesson' : 'Take a mock test'}${ic('arrow-right')}</a></div>`);
+    let left = qs.length; bindAsks(qs, 'review', () => { if (--left) return; const rest = dueNow().length; $('#more').innerHTML = rest ? `<button type="button" class="primary">Next ${Math.min(10, rest)}${ic('arrow-right')}</button>` : `<a class="btn primary" href="#/">Done for today${ic('arrow-right')}</a>`; const b = $('#more button'); if (b) b.onclick = () => { review(); scrollTo(0, 0); }; });
+  }
+  // A whole topic in plain words, lesson after lesson
+  function plainTopic(t) {
+    const o = order(t).filter(i => t.lessons[i].b), n = o.reduce((a, i) => a + [t.lessons[i].b.s, ...t.lessons[i].b.f.flat(), ...t.lessons[i].b.r].join(' ').replace(/<[^>]+>/g, '').split(/\s+/).length, 0);
+    main.innerHTML = head(t, 'In plain words') + `<p class="lead">The whole topic as short stories, about ${Math.max(2, Math.round(n / 180))} minutes of reading. Read this first. Then open the lessons that you want to know in full.</p><div class="plains">${o.map((i, at) => `<section class="plain"><h2><small>${at + 1}</small><a href="#/t/${t.id}/${i}">${esc(t.lessons[i].title)}${ic('arrow-right')}</a></h2><p class="bs">${t.lessons[i].b.s}</p>${story(t.lessons[i].b)}<details><summary>Remember these three</summary><div class="a">${points(t.lessons[i].b)}</div></details></section>`).join('')}</div>`;
+  }
+
+  // ---------- Diagrams that play ----------
+  // A sequence diagram is in time order, so it can be shown one step at a time. At first the whole diagram is visible.
+  function players() {
+    main.querySelectorAll('svg.play').forEach(svg => {
+      const st = [...svg.querySelectorAll('.st')], wrap = svg.closest('.dg'); if (st.length < 3 || !wrap || $('.pl', wrap)) return;
+      const bar = document.createElement('div'); bar.className = 'pl'; bar.innerHTML = `<button type="button" class="go">${ic('play')}<span>Play step by step</span></button><button type="button" class="pv" aria-label="Previous step">${ic('arrow-left')}</button><button type="button" class="nx" aria-label="Next step">${ic('arrow-right')}</button><p role="status"></p>`;
+      wrap.append(bar); wrap.classList.add('hasplay');
+      const say = $('p', bar), go = $('.go', bar), frame = $('.diagram', wrap); let at = -1, tick = null;
+      const stop = () => { clearInterval(tick); tick = null; label(); };
+      const label = () => { go.innerHTML = tick ? ic('pause') + '<span>Pause</span>' : at < 0 ? ic('play') + '<span>Play step by step</span>' : at === st.length - 1 ? ic('rotate-ccw') + '<span>Show all</span>' : ic('play') + '<span>Play</span>'; };
+      const show = n => {
+        at = n; svg.classList.toggle('on', at >= 0); bar.classList.toggle('on', at >= 0);
+        st.forEach((g, i) => { g.classList.toggle('cur', i === at); g.classList.toggle('next', at >= 0 && i > at); });
+        $('.pv', bar).disabled = at < 0; $('.nx', bar).disabled = at === st.length - 1; label();
+        say.innerHTML = at < 0 ? '' : `<b>${at + 1} of ${st.length}</b> ${esc(st[at].dataset.c)}`; if (at < 0) return;
+        // Keep the step in view when the diagram is wider than the screen, and let a dot run along the arrow
+        const a = st[at].getBoundingClientRect(), f = frame.getBoundingClientRect(); if (frame.scrollWidth > frame.clientWidth + 2) frame.scrollTo({ left: frame.scrollLeft + a.left + a.width / 2 - f.left - f.width / 2, behavior: calm ? 'auto' : 'smooth' });
+        const l = $('line.msg', st[at]); svg.querySelectorAll('.dot').forEach(d => d.remove());
+        if (l && !calm) { const d = document.createElementNS('http://www.w3.org/2000/svg', 'circle'), x1 = +l.getAttribute('x1'), x2 = +l.getAttribute('x2'); d.setAttribute('class', 'dot'); d.setAttribute('r', 5); d.setAttribute('cx', x1); d.setAttribute('cy', l.getAttribute('y1')); st[at].append(d); d.animate([{ transform: 'none' }, { transform: `translateX(${x2 - x1}px)` }], { duration: 700, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' }).onfinish = () => d.remove(); }
+      };
+      go.onclick = () => { if (tick) return stop(); if (at === st.length - 1) return show(-1); show(at + 1); if (at < st.length - 1) { tick = setInterval(() => { if (!svg.isConnected) return clearInterval(tick); show(at + 1); if (at === st.length - 1) stop(); }, 1900); label(); } };
+      $('.pv', bar).onclick = () => { stop(); show(at - 1); }; $('.nx', bar).onclick = () => { stop(); show(at + 1); }; show(-1);
+    });
   }
 
   // In the real world: give each row its kind, so that a problem and its solution look different
@@ -189,7 +249,7 @@
   // Copy button on code, full size button on wide diagrams
   const later = f => setTimeout(f, 0);
   function tools() {
-    main.querySelectorAll('.read .code').forEach(c => {
+    main.querySelectorAll(':is(.read,.qas) .code').forEach(c => {
       const b = document.createElement('button'), pre = $('pre', c); b.type = 'button'; b.className = 'copy'; b.setAttribute('aria-label', 'Copy code'); b.innerHTML = ic('copy');
       b.onclick = async () => {
         let ok = true; try { await navigator.clipboard.writeText(pre.textContent); } catch (e) { const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); ok = document.execCommand && document.execCommand('copy'); }
@@ -197,12 +257,12 @@
       };
       c.append(b);
     });
-    main.querySelectorAll('.read .diagram').forEach(d => {
+    main.querySelectorAll(':is(.read,.qas) .diagram').forEach(d => {
       const svg = $('svg', d); if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
       const w = document.createElement('div'), b = document.createElement('button'); w.className = 'dg'; d.before(w); w.append(d, b);
       b.type = 'button'; b.className = 'grow'; b.innerHTML = ic('maximize-2') + '<span>Full size</span>'; b.setAttribute('aria-label', 'Show this diagram in full size');
-      later(() => w.classList.toggle('wide', d.scrollWidth > d.clientWidth + 2));
-      b.onclick = () => { const box = $('#big'); box.innerHTML = `<button type="button" class="icon" aria-label="Close">${ic('x')}</button><div class="diagram">${svg.outerHTML}</div>`; const s = $('.diagram svg', box); s.removeAttribute('style'); s.style.setProperty('--w', svg.viewBox.baseVal.width); $('button', box).onclick = () => box.close(); box.showModal(); };
+      const edge = () => { w.classList.toggle('wide', d.scrollWidth > d.clientWidth + 2); w.classList.toggle('cut', d.scrollLeft + d.clientWidth < d.scrollWidth - 8); }; later(edge); d.addEventListener('scroll', edge, { passive: true }); const fold = d.closest('details'); if (fold) fold.addEventListener('toggle', edge);
+      b.onclick = () => { const box = $('#big'); box.innerHTML = `<button type="button" class="icon" aria-label="Close">${ic('x')}</button><div class="diagram">${svg.outerHTML}</div>`; const s = $('.diagram svg', box); s.classList.remove('on'); s.querySelectorAll('.st').forEach(g => g.classList.remove('cur', 'next')); s.querySelectorAll('.dot').forEach(d => d.remove()); s.removeAttribute('style'); s.style.setProperty('--w', svg.viewBox.baseVal.width); $('button', box).onclick = () => box.close(); box.showModal(); };
     });
   }
 
@@ -349,7 +409,7 @@
     pages(c.t).then(ps => {
       const box = $('#deep'); if (here !== key || !box) return;
       box.insertAdjacentHTML('afterend', ps[id] + foot); box.remove();
-      langTabs(); contents(); tools(); keywords($('.read'), c.t, id);
+      langTabs(); contents(); tools(); players(); keywords($('.read'), c.t, id);
       const b = $('#mark'), lab = () => { const on = !!S.known[id]; b.innerHTML = ic(on ? 'circle-check' : 'check') + (on ? 'Understood. Undo' : 'I can explain this'); b.classList.toggle('on', on); $('.isread').hidden = !on; };
       lab(); b.onclick = () => { S.known[id] ? delete S.known[id] : S.known[id] = 1; save(); lab(); drawNav(c.t); };
       if (came) scrollTo(0, came); progress();
@@ -448,7 +508,7 @@
       const k = t.id + '/' + d.dataset.i, tag = () => { const v = S.qa[k]; $('.st', d).textContent = v === 'good' ? 'Knew it' : v ? 'Review again' : ''; d.dataset.v = v || ''; const good = t.qa.filter((_, i) => S.qa[t.id + '/' + i] === 'good').length; $('.knew').textContent = good ? `You knew ${good} of ${t.qa.length}` : ''; };
       tag(); d.querySelectorAll('button[data-v]').forEach(b => b.onclick = () => { S.qa[k] = b.dataset.v; save(); tag(); d.open = false; $('summary', d).focus(); });
     });
-    langTabs();
+    langTabs(); tools(); players();
   }
 
   // One engine for quizzes, mistakes and mock tests. Test mode hides answers until the end.
@@ -623,7 +683,7 @@
     const st = history.state && history.state.k, came = st ? places[st] || 0 : 0;
     here = st || Date.now() + '-' + Math.random(); if (!st) try { history.replaceState({ k: here }, ''); } catch (e) { /* some browsers refuse this for local files */ }
     const p = location.hash.replace(/^#\/?/, '').split('/'), t = p[0] === 't' && T.find(x => x.id === p[1]);
-    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world', concepts: 'Concepts' }[p[2]], page = { map: 'Concept map', problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
+    const at = t ? t.lessons[p[2]] : null, tab = { quiz: 'Quiz', qa: 'Interview questions', real: 'Real world', concepts: 'Concepts', plain: 'In plain words' }[p[2]], page = { map: 'Concept map', review: 'Daily review', problems: 'Coding problems', lab: 'SQL lab', test: 'Mock test', mistakes: 'My mistakes', search: 'Search' }[p[0]];
     const mt = p[0] === 'map' && MAPTOPICS.find(x => x.id === p[1]);
     let query = p.slice(1).join('/'); try { query = decodeURIComponent(query); } catch (e) { /* keep raw text */ }
     closeNav(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -631,10 +691,10 @@
     setTop(t || ct, t ? (at ? at.title : tab) : con ? C[con].n : mt ? 'Concept map: ' + short(mt) : page || 'Home', t ? (at ? at.title : short(t) + (tab ? ': ' + tab : '')) : con ? C[con].n : mt ? 'Concept map: ' + short(mt) : page);
     drawNav(t ? t.id : con ? ct.id : page ? p[0] : '');
     if (at) trail = [{ h: '#/t/' + t.id + '/' + p[2], n: at.title }]; else if (!con) trail = [];
-    if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (p[2] === 'concepts') topicConcepts(t); else if (at) lesson(t, +p[2]); else topic(t); }
+    if (t) { if (p[2] === 'quiz') quiz(t); else if (p[2] === 'qa') qa(t); else if (p[2] === 'real') realWorld(t); else if (p[2] === 'concepts') topicConcepts(t); else if (p[2] === 'plain') plainTopic(t); else if (at) lesson(t, +p[2]); else topic(t); }
     else if (p[0] === 'lab') lab(LAB.tasks[p[1]] ? +p[1] : 0);
     else if (con) concept(con, came); else if (p[0] === 'map') mt ? topicMap(mt) : conceptMap();
-    else if (p[0] === 'problems') problems(); else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes();
+    else if (p[0] === 'problems') problems(); else if (p[0] === 'test') test(); else if (p[0] === 'mistakes') mistakes(); else if (p[0] === 'review') review();
     else if (p[0] === 'search') search(query);
     else home();
     document.body.classList.toggle('reading', !!at || !!con);

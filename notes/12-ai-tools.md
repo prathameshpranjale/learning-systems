@@ -284,7 +284,7 @@ app = graph.compile()
 print(app.invoke({"draft": "", "tries": 0}))
 ```
 
-The same graph as a picture. A chain cannot go back, but this can:
+The same graph as a picture. `check` is drawn as a box, but in the code it is no node. It is the function that chooses the next arrow after `write`. A chain cannot go back, but this can:
 
 ```graph
 node START 0 0 user
@@ -327,7 +327,7 @@ With MCP (4 clients + 6 servers): 10 pieces
 AI app (host) > MCP client > MCP server > Database, files or API
 ```
 
-The host creates one client per server. Messages use **JSON-RPC 2.0**.
+The host creates one client per server. Messages use **JSON-RPC 2.0**, a simple standard for sending a function call and its result as JSON.
 
 ## What a server can offer
 | Primitive | What it is | Example |
@@ -360,7 +360,7 @@ if __name__ == "__main__":
     mcp.run(transport="stdio")
 ```
 
-> With stdio, **never print to stdout**. It carries the protocol messages, so a stray `print()` breaks the connection. Log to stderr.
+> With stdio, **never print to stdout**, the normal output of a program. It carries the protocol messages, so a stray `print()` breaks the connection. Log to stderr.
 
 Many older tutorials import `FastMCP`, which comes from version 1 of the SDK.
 
@@ -394,7 +394,7 @@ Data quality matters more than quantity: a few hundred to a few thousand clean e
 |---|---|
 | **TTFT** | Time to first token. Decides how fast it feels. |
 | Tokens per second | Speed after the first token |
-| **KV cache** | Saves attention results for earlier tokens, so they are not recalculated |
+| **KV cache** | Saves the keys and values of earlier tokens, so they are not recalculated |
 | Continuous batching | Adds new requests to a running batch, which keeps the GPU busy |
 | Prompt caching | Reuses a repeated prefix. Put stable text **first** and changing text last. Many providers need a minimum prefix length. |
 
@@ -423,7 +423,7 @@ Text the model reads can contain instructions: a web page that says "ignore your
 - **Direct**: typed by the user. **Indirect**: hidden in a document, email or web page.
 - It has **no complete fix**, because instructions and data share one channel.
 
-The dangerous combination. Remove any one of the three arrows and the attack fails:
+The dangerous combination. Remove any one of the three arrows and this attack, which leaks private data, fails:
 
 ```graph
 node Web page 0 0 bad
@@ -1867,7 +1867,7 @@ Story: On 24 March 2026 two harmful versions of LiteLLM, 1.82.7 and 1.82.8, were
 ```
 
 @@lesson Evals in CI, and debugging agents from traces
-Two skills separate a demo from a product: noticing that a change made things worse, and finding out why one run failed.
+Two skills separate a demo from a product: noticing that a change made things worse, and finding out why one run failed. **Evals** are test cases for the quality of the answers. **CI** is the system that runs tests automatically for each change.
 
 ## Which tests run when?
 | Moment | What runs | Time |
@@ -2133,9 +2133,10 @@ def run_tools(reply):
     results = []
     for block in reply["content"]:
         if block["type"] != "tool_use": continue
+        tool = TOOLS.get(block["name"])
         try:
-            text, bad = json.dumps(TOOLS[block["name"]](**block["input"])), False
-        except KeyError: text, bad = f"Unknown tool {block['name']}", True
+            if tool is None: raise ValueError(f"Unknown tool {block['name']}")
+            text, bad = json.dumps(tool(**block["input"])), False
         except (ValueError, TypeError) as e: text, bad = str(e), True
         results.append({"type": "tool_result", "tool_use_id": block["id"],
                         "content": text, "is_error": bad})
@@ -2370,7 +2371,7 @@ A timeout does **not** mean "it did not happen". It means "I do not know". So th
 | Error | Repeat? | How |
 |---|---|---|
 | 429 too many requests | Yes | Wait as long as the header says, otherwise longer each time |
-| 500, 503, overloaded | Yes, two or three times | Growing and random waits |
+| 500, 503, overloaded | Yes, two or three times. A call that **writes** needs an idempotency key, because it may have worked before the error | Growing and random waits |
 | Timeout while reading | Yes | At once or after a short wait |
 | Timeout while **writing** | Only with an idempotency key | Same key again |
 | 400, wrong arguments | Not the same call | Give the error to the model, it can correct the arguments |

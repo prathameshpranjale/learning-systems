@@ -8,7 +8,7 @@ You write SELECT first, but it is evaluated late:
 FROM + JOIN > WHERE > GROUP BY > HAVING > SELECT > ORDER BY > LIMIT
 ```
 
-This explains two rules: `WHERE` cannot use an alias defined in `SELECT`, and it cannot use aggregates such as `COUNT(*)`. Use `HAVING` for those. (SQLite is an exception and accepts the alias in `WHERE`, so a query from the SQL lab may fail in PostgreSQL.)
+This explains two rules: `WHERE` cannot use an alias (a new name given with `AS`) defined in `SELECT`, and it cannot use aggregates such as `COUNT(*)`. Use `HAVING` for those. (SQLite is an exception and accepts the alias in `WHERE`, so a query from the SQL lab may fail in PostgreSQL.)
 
 Window functions are calculated after `HAVING`, as part of `SELECT`. `DISTINCT` comes after that, and before `ORDER BY`. This order is **logical**. The database may work in another order if the result is the same.
 
@@ -109,6 +109,8 @@ FROM employees;
 For "Nth highest salary" use **DENSE_RANK**, because ties share a rank and no number is skipped.
 
 ## Patterns to memorise
+The first pattern uses a **CTE** (common table expression). `WITH ranked AS (...)` runs a query and gives its result a name. The main query below then reads `ranked` like a table, and the name exists only for this one statement.
+
 ```sql
 -- Top 1 per group
 WITH ranked AS (
@@ -228,7 +230,7 @@ LIMIT 20;
 The index must have the same directions, `(price DESC, id ASC)`, or both reversed, because it can be read backwards. Two more traps: a sort column that can be NULL breaks the comparison, so sort by a column that is `NOT NULL`. And if a price changes while somebody turns pages, a row can appear twice or not at all. For a stable order, sort by something that does not change.
 
 ## N+1 queries
-One query for the list, then one more per item. Common with ORMs. Fix with a join, or one `WHERE id IN (...)` batch.
+One query for the list, then one more per item. Common with ORMs, libraries that turn table rows into objects in your code. Fix with a join, or one `WHERE id IN (...)` batch.
 
 ```seq
 App -> DB: SELECT the 100 newest posts
@@ -343,7 +345,7 @@ Sharded | several servers
     orders
 ```
 
-**Choosing a shard key**: high cardinality, even load, and present in most queries. `user_id` is often good. `created_at` is bad, because all new writes go to one shard.
+**Choosing a shard key**: many different values (high cardinality), even load, and present in most queries. `user_id` is often good. `created_at` is bad, because all new writes go to one shard.
 
 ## SQL or NoSQL?
 | Type | Example | Good for |
@@ -1054,7 +1056,7 @@ B used a value that never officially existed. Only **read uncommitted** allows t
 | 2 | | updates to 50, `COMMIT` |
 | 3 | reads 50 | |
 
-A read the same row twice and got two values. In **read committed**, each *statement* sees a new snapshot. In **repeatable read**, the whole transaction uses one snapshot, so A reads 100 again.
+A read the same row twice and got two values. In **read committed**, each *statement* sees a new snapshot, a fixed view of the data at one moment. In **repeatable read**, the whole transaction uses one snapshot, so A reads 100 again.
 
 What A sees over time, when B commits at moment 30:
 
@@ -2245,7 +2247,7 @@ I ran it in SQLite with a stock row `('A', 5, 100)`. PostgreSQL 18 has the same 
 Look in the unique index > No entry: insert the row > Put the key in the index > Somebody was faster? Remove my row and start again > Entry found: lock that row, update it
 ```
 
-If the other row is not committed yet, the statement **waits** for the other transaction. After its commit, it updates. After its rollback, it inserts. So under the normal isolation level, you always get one of the two, and never a unique error for this index. The manual calls this an atomic result, also with many concurrent requests.
+If the other row is not committed yet, the statement **waits** for the other transaction. After its commit, it updates. After its rollback, it inserts. So under the normal isolation level, you always get one of the two, and never a unique error for this index. (With a `WHERE` in `DO UPDATE`, as above, the third result is "nothing to change".) The manual calls this an atomic result, also with many concurrent requests.
 
 ## Six details that cause bugs
 1. **Add, do not replace.** For counters, write `SET qty = stock.qty + excluded.qty`. With `qty = excluded.qty`, the last request wins and the other one is lost.

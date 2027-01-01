@@ -12,7 +12,7 @@ A CPU core repeats one job: take the next instruction, do it, move on. A modern 
 | **Clock cycle** | One tick of the core. At 3 GHz, 3 ticks take 1 nanosecond (ns) | The unit for all costs below |
 | **Program counter** | The address of the next instruction | Tells the core where it is |
 
-x86-64 has 16 general registers that a program can name. 64-bit ARM has 31. That is very little space, so a program must load values from memory all the time. The line `total += price[i];` becomes three simple steps:
+x86-64 has 16 general registers that a program can name. 64-bit ARM has 31. That is very little space, so a program must read values from memory all the time. A read from memory is called a **load**, and a write to memory is called a **store**. The line `total += price[i];` becomes three simple steps:
 
 ```
 load   r1, [address of price + i*8]    read memory into a register
@@ -56,7 +56,7 @@ Fetch branch > Predict the direction > Run the guessed path > Condition is known
 ```
 
 - **Right guess**: the branch is almost free. Loops are guessed right more than 99% of the time, because "go round again" is nearly always true.
-- **Wrong guess**: all speculative work is thrown away and the pipeline is filled again. This costs roughly 15 to 25 cycles, which is about as much as a load from the L2 cache.
+- **Wrong guess**: all speculative work is thrown away and the pipeline is filled again. This costs roughly 15 to 25 cycles, which is about as much as a load from the L2 cache, the second of the cache levels in the next lesson.
 
 ## Worked example: sorting data makes a loop faster
 This loop adds only the values of 128 and more. The data is random, from 0 to 255.
@@ -300,7 +300,7 @@ tag    = everything else = 0x7FFE3
 The cache reads all 12 entries of set 41 at once and compares 12 tags with `0x7FFE3` in parallel. A 4-byte read at offset 60 uses bytes 60 to 63 and just fits. An 8-byte read at this address would cross into the next line and need two lookups.
 
 ## Why index and offset are 12 bits together
-Programs use virtual addresses, and the cache must check physical ones. The translation changes only the bits above the page offset. For 4 KB pages, that offset is exactly the lowest 12 bits. Offset and index of this L1 use the same 12 bits. So the cache can **start reading the set before the translation is ready**, and compare the tags when it arrives.
+The addresses in a program are not the real places in the memory chips. The program uses **virtual** addresses, and the hardware translates each one into a **physical** address, in blocks of usually 4 KB called pages (see the lesson on virtual memory). The cache must check the physical address. But the translation changes only the number of the page, and not the position inside the page, the **page offset**. For 4 KB pages, that offset is exactly the lowest 12 bits. Offset and index of this L1 use the same 12 bits. So the cache can **start reading the set before the translation is ready**, and compare the tags when it arrives.
 
 This has a price. With 64 sets and 64-byte lines, one way holds 4 KB, and the L1 can only grow by adding ways: 8 ways give 32 KB, 12 ways give 48 KB. Apple uses 16 KB pages, and that is one reason why its L1 data cache can be 128 KB.
 
@@ -482,7 +482,7 @@ Early caches stopped at the first miss. Modern ones are **non-blocking**. They c
 - Loads to **different lines** travel in parallel.
 - When all entries are in use, the next miss has to wait.
 
-This gives an upper limit for one core with random reads, by Little's law: 12 lines on the way × 64 bytes / 100 ns = 7.7 GB per second.
+This gives an upper limit for one core with random reads. If 12 lines are on the way at any moment, and each needs 100 ns, then 12 lines arrive every 100 ns: 12 × 64 bytes / 100 ns = 7.7 GB per second. (This rule, rate = things on the way / time for each, is called Little's law.)
 
 ## Worked example: does the next load depend on this one?
 I measured 2 million random lookups in a table of 256 MB, once with independent keys, and once with a small trick that makes each address depend on the previous result.

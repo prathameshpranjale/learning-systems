@@ -186,7 +186,7 @@ Order saga -> Shipping: 3. ship
 A saga has no isolation. Others may see half-finished states, so use explicit ones such as `PENDING`. Put steps that are hard to undo last.
 
 ## The dual write problem and the outbox
-Saving an order and then publishing an event can fail in between. The database and the broker then disagree.
+Saving an order and then publishing an event can fail in between. The database and the **broker** (the server that receives and hands out messages, such as Kafka) then disagree.
 
 ```graph
 node Order service 0 0
@@ -241,7 +241,7 @@ Gateway: 0-2 waits; 2-3! 504 sent
 Orders: 0-3 first try, waits; 3-6! retry, useless
 ```
 
-Fix it by making inner timeouts shorter: for example two tries of 800 ms inside a 2 second budget. How to choose a value: start a little above the p99 of the dependency, then check it against the budget.
+Fix it by making inner timeouts shorter: for example two tries of 800 ms inside a 2 second budget. How to choose a value: start a little above the **p99** of the dependency (99 of 100 calls are faster than this), then check it against the budget.
 
 ## 2. Retries
 Only for temporary errors and idempotent operations. Use **exponential backoff with jitter**:
@@ -371,7 +371,7 @@ In all of these, two versions exist at the same time, or you may need to go back
 Many unit tests, some integration tests, few end-to-end tests. **Contract tests** (such as Pact) check that a provider still meets its consumers' expectations without starting everything.
 
 ## Security
-Do not trust the internal network. Use mTLS between services, pass the user's identity on, give each service minimum permissions, and keep secrets in a secret manager.
+Do not trust the internal network. Use **mTLS** between services (mutual TLS: both sides show a certificate, so each knows who the other is), pass the user's identity on, give each service minimum permissions, and keep secrets in a secret manager.
 
 ```real
 Where: An online bank releases its transfer service on a Tuesday morning. First 1% of the users get the new version. A dashboard compares its error rate and p99 latency with the old version before the share grows.
@@ -393,7 +393,7 @@ Registry --> Orders: 10.0.0.12, 10.0.0.15
 Orders -> Payments: POST /charges
 ```
 
-**Netflix Eureka** works like this. By default each instance sends a heartbeat every 30 seconds. If none arrives for 90 seconds (the default), the entry may be removed. Clients keep a **local copy** of the list, so they still work for some time when the registry is down.
+**Netflix Eureka** works like this. By default each instance sends a heartbeat every 30 seconds. The limit without one is set to 90 seconds, but because of a known mistake in the code an entry really expires only after 180. Clients keep a **local copy** of the list, so they still work for some time when the registry is down.
 
 That copy has a price: it can be old. A client may call an instance that stopped seconds ago. So discovery never replaces timeouts and retries.
 
@@ -522,7 +522,7 @@ Listen for verbs: *browse* products, *place* an order, *reserve* stock, *charge*
 Not services: "Database service", "Validation service", "Utils service". Those are technical layers, and every feature would touch them.
 
 ## Step 2. One word, several meanings
-"Product" is different in each place. In Catalog it has pictures. In Inventory it is a SKU with a count. In Shipping it is a box with a weight. Do **not** build one shared `Product` class for all. They share only the ID. Each area where a word has one clear meaning is a **bounded context**.
+"Product" is different in each place. In Catalog it has pictures. In Inventory it is a stock number (**SKU**) with a count. In Shipping it is a box with a weight. Do **not** build one shared `Product` class for all. They share only the ID. Each area where a word has one clear meaning is a **bounded context**.
 
 ## Step 3. Give each its own database
 Before the split, one query was enough:
@@ -827,6 +827,7 @@ ReplicaSet -> Pod 3
 ```
 
 The Service finds all three Pods by label, and the ReplicaSet keeps all three alive. Some arrows are left out to keep the drawing readable.
+
 ## The three probes
 | Probe | Question | If it keeps failing |
 |---|---|---|

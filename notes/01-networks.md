@@ -173,6 +173,8 @@ NAT gateway -> Internet: outbound only
 
 The load balancer and the NAT gateway are in public subnets. The app and the database are in private ones. The arrows show who opens the connection.
 
+AWS has two kinds of firewall for these subnets. **Stateful** means that the firewall remembers an allowed connection. **Stateless** means that it checks each packet alone:
+
 | Security group (AWS) | Network ACL (AWS) |
 |---|---|
 | Attached to an instance's network interface | Attached to a subnet |
@@ -192,10 +194,10 @@ Story: On 2 June 2019, Google Cloud maintenance automation stopped network contr
 |---|---|---|
 | Sees | IPs, ports, TCP/UDP | URLs, headers, cookies |
 | Routing | Per connection | Per request |
-| TLS | Usually passes through | Usually terminates |
+| TLS | Usually passes through, still encrypted | Usually terminates (is decrypted here) |
 | Good for | Raw speed, any TCP protocol | Path routing, auth, retries |
 
-**A gRPC trap:** HTTP/2 keeps one long connection with many requests. An L4 balancer picks a backend once per connection, so all traffic can land on one server. Use L7 or client-side balancing.
+**A gRPC trap:** gRPC is a way to call functions on another server, and it runs over HTTP/2. HTTP/2 keeps one long connection with many requests. An L4 balancer picks a backend once per connection, so all traffic can land on one server. Use L7 or client-side balancing.
 
 Six requests on one HTTP/2 connection:
 
@@ -236,7 +238,7 @@ Reverse proxy -> Your app: hides the server
 ```
 
 ## CDN
-Edge servers cache content near users, cutting distance and origin load. Prefer **versioned file names** (`app.3f9c.js`) with long cache times over purging.
+Edge servers cache content near users, cutting distance and the load on the **origin**, which is your own server. Prefer **versioned file names** (`app.3f9c.js`) with long cache times over purging.
 
 ```seq
 User A -> Edge: GET /app.3f9c.js
@@ -280,7 +282,7 @@ In parallel: 0-150 calls 1 to 4
 | Symptom | Meaning | Look at |
 |---|---|---|
 | Name not resolved | DNS failed | `dig`, resolver config |
-| Connection refused | A quick "no" came back, normally a RST because nothing listens (a firewall REJECT rule can look the same) | Process, port, bind address, REJECT rules |
+| Connection refused | A quick "no" came back, normally a RST (a TCP reset packet) because nothing listens (a firewall REJECT rule can look the same) | Process, port, bind address, REJECT rules |
 | Connection timed out | No reply at all | Firewall, security group, route |
 | Connection reset | Peer or middlebox closed abruptly | Crash, idle timeout |
 | 502 | Proxy got a bad reply from the app | App crash, wrong port |
@@ -1258,7 +1260,7 @@ What makes a subnet public or private is **only its route table**.
 | app-a | S3 prefix list | gateway endpoint |
 | data | 10.20.0.0/16 | local |
 
-The data subnets have no way to the internet at all. The app subnets of zone B use the NAT gateway in zone B. If both zones shared one NAT gateway, a failure of its zone would cut both, and traffic between zones would cost extra.
+The **S3 prefix list** is a list of the address ranges of S3, kept by AWS. The data subnets have no way to the internet at all. The app subnets of zone B use the NAT gateway in zone B. If both zones shared one NAT gateway, a failure of its zone would cut both, and traffic between zones would cost extra.
 
 ## Step 3: who may talk to whom
 | Security group | Inbound rule |
@@ -1521,7 +1523,7 @@ The dot always means ACK. All captures below are shortened examples. The client 
 10:00:00.003 10.0.2.9.5432 > 10.0.1.5.51000: Flags [P.], seq 1:2, length 1
 ```
 
-Healthy. The handshake takes 1 ms, then data flows both ways. If the application still reports an error, look at the login, the database name or TLS. The network has done its job.
+Healthy. The handshake takes 1 ms, then data flows both ways. After the handshake, tcpdump counts from the start of each direction, so `ack 1` in the third line means 901. If the application still reports an error, look at the login, the database name or TLS. The network has done its job.
 
 ## Capture 2
 ```

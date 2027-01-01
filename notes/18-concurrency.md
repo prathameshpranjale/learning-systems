@@ -157,7 +157,7 @@ Core: 0-3 A; 3-5 B; 5-6 W; 6-9 A; 9-12 B
 W: 0-5 sleeps; 5-6 runs; 6-12 sleeps
 ```
 
-W wakes with a clock that is not ahead of the others, and it needs only a short run. So it gets the core quickly after waking. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
+W has used little CPU time so far, so its virtual runtime is not ahead of the others. And it needs only a short run. So it gets the core quickly after waking. This is why a machine at 90% CPU can still answer a keystroke fast, and why a thread that computes a lot waits longer.
 
 ## What a context switch saves, and what it really costs
 A **context switch** replaces the running thread on a core.
@@ -1797,7 +1797,7 @@ for f in [pool.submit(parent) for _ in range(2)]:
 
 At least one parent runs into the timeout. Without the timeout, the program would hang forever. Fixes: a second pool for the children, let the parent return and chain the next step with a callback, or run the child directly.
 
-The same arithmetic applies to connections. If each of T threads needs C connections at once, a pool can only be safe from this deadlock with at least `T × (C - 1) + 1` connections. For 10 threads with 2 each, that is 11.
+The same arithmetic applies to connections. If each of T threads needs C connections at once, a pool can only be safe from this deadlock with at least `T × (C - 1) + 1` connections. The reason is the worst case: every thread holds `C - 1` connections and waits for its last one. One more connection lets one thread finish and give all of its connections back. For 10 threads with 2 each, that is 11.
 
 ## Work stealing: one queue per worker
 With one shared queue, all workers compete for the same lock. For many tiny tasks, this costs more than the tasks. **Work stealing** gives each worker its own **deque**, a queue with two ends. The owner adds and takes tasks at one end. A worker without tasks looks at the others in random order and **steals** from the opposite end.
@@ -4890,7 +4890,7 @@ class Poller implements Runnable {
 }
 ```
 
-**What goes wrong.** Nothing connects the write in `stop` with the read in the loop. There is no happens-before between them. The JIT may see that the loop never changes `running`, read it once, and turn the loop into `while (true)`. It often works in a test and hangs only when the method is hot.
+**What goes wrong.** Nothing connects the write in `stop` with the read in the loop. There is no happens-before between them. The JIT (the compiler inside the running JVM) may see that the loop never changes `running`, read it once, and turn the loop into `while (true)`. It often works in a test and hangs only when the method is hot.
 
 | Main thread | Poller |
 |---|---|

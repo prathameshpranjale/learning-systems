@@ -16,7 +16,7 @@ Resolver --> Browser: 203.0.113.10
 
 - The **stub resolver** is the small client in your operating system.
 - The **recursive resolver** (your ISP, 8.8.8.8, 1.1.1.1) does the legwork and caches answers.
-- The **authoritative server** holds the real records for a zone.
+- The **authoritative server** holds the real records for a zone. A **zone** is the part of the names that one owner manages, for example `example.com` and the names below it.
 
 Names form a tree. You read a name from right to left, and each level can hand the next level to other servers.
 
@@ -29,7 +29,7 @@ Names form a tree. You read a name from right to left, and each level can hand t
   org | managed by the .org registry
 ```
 
-There are 13 root server **names** (`a` to `m.root-servers.net`), but about 2,000 machines behind them, spread over the world with anycast. A resolver has their addresses built in. That is how it can start without DNS. It also caches the referral to `.com` for two days, so it rarely asks the root at all.
+There are 13 root server **names** (`a` to `m.root-servers.net`), but about 2,000 machines behind them, spread over the world with anycast (many machines share one address, and the network brings you to a near one). A resolver has their addresses built in. That is how it can start without DNS. It also caches the referral to `.com` for two days, so it rarely asks the root at all.
 
 The query from the client is **recursive** ("give me the final answer"). The queries the resolver makes are **iterative** ("give me the answer or a referral").
 
@@ -116,7 +116,7 @@ The **TTL** says how many seconds a resolver may cache a record.
 
 ## Moving a service to a new IP
 1. At least one old TTL before the move, lower the TTL (for example from 86400 to 60).
-2. Bring up the new server and test it directly: `curl --resolve api.example.com:443:NEW_IP https://api.example.com/`
+2. Bring up the new server and test it directly: `curl --resolve api.example.com:443:NEW_IP https://api.example.com/`. With `--resolve`, curl uses this address and does not ask DNS.
 3. Change the record.
 4. **Keep the old server running** until its traffic drops to zero. Some clients ignore TTLs.
 5. Raise the TTL again.
@@ -198,7 +198,7 @@ note: The resolver must keep this answer for this /24 only
 Google's public resolver sends ECS to servers that support it. Cloudflare's 1.1.1.1 does not, for privacy. So "wrong region" complaints often come from users of one certain resolver. Ask them for the resolver first.
 
 ## Service discovery
-In Kubernetes a Service gets a name such as `orders.shop.svc.cluster.local` and a stable virtual IP. Callers use the name, and pods come and go behind it.
+In Kubernetes a Service gets a name such as `orders.shop.svc.cluster.local` and a stable virtual IP. Callers use the name, and pods (the running copies of the program) come and go behind it. **CoreDNS** is the DNS server inside the cluster.
 
 ```graph
 node Caller pod 0 0.5
@@ -1422,7 +1422,7 @@ Resolver -> Authoritative
 | Python, Go, Node, C | Nothing | Nothing | |
 | systemd-resolved, Windows DNS Client | The TTL | Yes | `resolvectl flush-caches`, `ipconfig /flushdns` |
 | CoreDNS in Kubernetes | The TTL, at most 30 s with the default Corefile | At most 30 s | Restart the pods |
-| Recursive resolver | The TTL, often with an upper limit such as 1 day | The smaller of SOA TTL and SOA minimum, often at most 1 hour | Some public ones have a purge page |
+| Recursive resolver | The TTL, often with an upper limit such as 1 day | The smaller of SOA TTL and SOA minimum, often at most 1 to 3 hours | Some public ones have a purge page |
 
 The first row is the strongest one. An open connection never asks again, so a DNS change does nothing to it.
 

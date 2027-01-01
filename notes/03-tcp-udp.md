@@ -84,14 +84,14 @@ Where: A food app at 8 pm calls a maps service for each delivery estimate. Every
 Problem: During a deployment some users see "connection reset", although the new version is fine. The old process exits at once, and the kernel ends its open connections while requests are still running.
 Fix: On the stop signal, stop accepting, finish the running requests, close idle connections, and then exit. Give this a limit, for example 30 seconds. Tell the load balancer first, so that it sends no new work.
 Problem: The connection count of one small service grows until new clients are refused. `ss` shows thousands of sockets in CLOSE_WAIT. The numbers only go up, and a restart helps for one day.
-Fix: Find the code path that does not call `close()`, usually an early return or an error branch. Close in a `finally` block and add an alert on open file descriptors.
+Fix: Find the code path that does not call `close()`, usually an early return or an error branch. Close in a `finally` block and add an alert on open file descriptors, because each socket uses one.
 ```
 
 @@lesson Reliability, flow control and congestion control
 ## Reliability
 - Every byte has a **sequence number**. The receiver returns the number of the next byte it expects.
 - If no ACK arrives before the **retransmission timeout**, the data is sent again.
-- **Fast retransmit**: three duplicate ACKs signal a loss without waiting for the timer.
+- **Fast retransmit**: if a part is missing and later data arrives, the receiver repeats its last ACK. Three such **duplicate ACKs** signal a loss without waiting for the timer.
 - **SACK** lets the receiver say exactly which ranges arrived.
 
 ## Flow control protects the receiver
@@ -100,7 +100,7 @@ The receiver advertises a **window**: how much buffer it has free. If the applic
 ## Congestion control protects the network
 The sender keeps a **congestion window (cwnd)**.
 
-1. **Slow start**: begin small (commonly 10 segments, about 14 KB) and double each round trip.
+1. **Slow start**: begin small (commonly 10 segments, which are TCP packets, about 14 KB) and double each round trip.
 2. **Congestion avoidance**: past a threshold, grow gently.
 3. **On loss**: reduce the window. After a timeout, start again from very small.
 
@@ -179,7 +179,7 @@ The two messages cross on the wire, so the error is rare and looks random. If th
 Always set both:
 
 - **Connect timeout**: short, for example 1 second inside a data centre.
-- **Read timeout**: based on the expected response time, for example a little above p99.
+- **Read timeout**: based on the expected response time, for example a little above p99, the time in which 99 of 100 requests are finished.
 
 With no timeout, one slow dependency can hold every thread and take down the caller.
 
@@ -544,7 +544,7 @@ The **bandwidth-delay product** is the data needed to fill the path:
 
 1 Gbit/s x 80 ms = 80,000,000 bits = **10 MB** in flight.
 
-The window field has 16 bits, so it stops at 65,535 bytes. The **window scale** option, agreed in the SYN packets, multiplies it, up to about 1 GB. If a middlebox removes that option, long-distance transfers become very slow.
+The window field has 16 bits, so it stops at 65,535 bytes. The **window scale** option, agreed in the SYN packets, multiplies it, up to about 1 GB. If a middlebox (a firewall or a similar device on the path) removes that option, long-distance transfers become very slow.
 
 > Follow-up: *is the sender always allowed to fill the window?* No. It also obeys the congestion window and uses the smaller one.
 
@@ -1162,9 +1162,9 @@ const pages = { '/': 'home\n', '/time': () => new Date().toISOString() + '\n' };
 
 function reply(sock, status, body, close) {
   const data = Buffer.from(body, 'utf8');
-  sock.write(`HTTP/1.1 ${status}\r\nContent-Type: text/plain; charset=utf-8\r\n` +
-    `Content-Length: ${data.length}\r\nConnection: ${close ? 'close' : 'keep-alive'}\r\n\r\n`);
-  sock.write(data);
+  const head = `HTTP/1.1 ${status}\r\nContent-Type: text/plain; charset=utf-8\r\n` +
+    `Content-Length: ${data.length}\r\nConnection: ${close ? 'close' : 'keep-alive'}\r\n\r\n`;
+  sock.write(Buffer.concat([Buffer.from(head), data]));  // one write for both parts
   if (close) sock.end();
 }
 

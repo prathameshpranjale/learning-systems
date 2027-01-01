@@ -285,7 +285,7 @@ Story: In 2018 PostgreSQL developers learned that a failed fsync on Linux could 
 ```
 
 @@lesson Pages and records: how a row lies on disk
-A table is a file. The file is an array of fixed-size **pages**, 8 KB in PostgreSQL and 16 KB in InnoDB. The page is the unit of reading, caching, locking in memory and writing. Change one byte, and the whole page is dirty. This lesson opens one page.
+A table is a file. The file is an array of fixed-size **pages**, 8 KB in PostgreSQL and 16 KB in InnoDB, the normal storage engine of MySQL. The page is the unit of reading, caching, locking in memory and writing. Change one byte, and the whole page is dirty. This lesson opens one page.
 
 ## The slotted page
 Rows have different lengths, and they grow and shrink. If an index stored "byte 5,120 of page 3", every move inside the page would break the index. The solution is a small table of **slots** at the start:
@@ -296,6 +296,8 @@ Slot array, 4 bytes each | slot 1 points to byte 8,144; slot 2 to byte 8,096; gr
 Free space | the page is full when the two sides meet
 Rows | row 2, row 1; new rows are added from the end upwards
 ```
+
+The **LSN** in the header is a position in the log of the database. It tells which change reached this page last, and the lesson on the write-ahead log needs it.
 
 An index entry stores (page number, slot number), called the **ctid** in PostgreSQL. The page can move its rows around to close holes, and it only changes the offset in the slot. No index notices.
 
@@ -851,7 +853,7 @@ PostgreSQL uses a **B-link tree**. Each page also stores its highest key and a l
 A growing key has a weakness here: all inserts want the **same last page**. With very many parallel writers, they queue for its latch. Then partition by a hash, or accept some randomness.
 
 ## Delete, and why indexes do not shrink
-Deleting a row does not remove its index entry at once in PostgreSQL. It stays until vacuum, or until a scan notices that it is dead. Entries leave holes. A page is given back for reuse only when it is **completely** empty. InnoDB merges a page with its neighbour when it falls below half.
+Deleting a row does not remove its index entry at once in PostgreSQL. It stays until **vacuum**, the clean-up job of PostgreSQL (see the lesson on row versions), or until a scan notices that it is dead. Entries leave holes. A page is given back for reuse only when it is **completely** empty. InnoDB merges a page with its neighbour when it falls below half.
 
 Imagine a queue table: insert at the right, delete at the left, but 1% of the rows stay for ever. After a year nearly every old leaf holds some entries and is 99% empty. That is index **bloat**. The fix is to build the index again without blocking: `REINDEX INDEX CONCURRENTLY` in PostgreSQL.
 
@@ -1257,7 +1259,7 @@ These two names are the same as in the row header, but the meaning is different.
 
 **The rule.** A transaction counts as *seen* if it committed, and is not in the future, and is not in the running list. A version is visible if its creator is seen (or is yourself) **and** its deleter is not.
 
-**Traced by hand.** Transaction 105 is running. We take the snapshot (105, 107, running: 105). Later, 105 commits.
+**Traced by hand.** Transaction 105 is running, and 106 has already finished. We take the snapshot (105, 107, running: 105). Later, 105 commits.
 
 | Version | Creator | Deleter | Visible? |
 |---|---|---|---|
@@ -1375,7 +1377,7 @@ What blocks what in PostgreSQL, in short:
 | Many forms of `ALTER TABLE`, `DROP`, `TRUNCATE`, `VACUUM FULL` | **Yes** | **Yes** |
 
 ## Where is a row lock stored?
-In **PostgreSQL**, in the row itself. The locker writes its transaction number into xmax. There is no limit on the number of locked rows and no memory for them. The price is that locking a row makes its page dirty. A second writer sees the number, looks up that this transaction is still running, and waits for that **transaction** to end.
+In **PostgreSQL**, in the row itself. The locker writes its transaction number into xmax, the same field that a delete uses. Extra bits say that the row is only locked and not deleted. There is no limit on the number of locked rows and no memory for them. The price is that locking a row makes its page dirty. A second writer sees the number, looks up that this transaction is still running, and waits for that **transaction** to end.
 
 In **InnoDB**, in memory: a lock structure per page and transaction, with one bit per row. And InnoDB locks **index entries**, not rows. If an UPDATE has no useful index, it reads and locks every entry it passes. One missing index can lock the whole table.
 
@@ -1664,7 +1666,7 @@ A "folder" does not exist. `photos/2026/a.jpg` is one key, and listing a prefix 
 ## Replication or erasure coding
 How do you survive dead disks? The simple way is three copies: 1 PB of data needs 3 PB of disk.
 
-**Erasure coding** cuts the data into k pieces and calculates m more. **Any** k of the k + m pieces are enough to rebuild everything. The smallest example is k = 2, m = 1 with XOR:
+**Erasure coding** cuts the data into k pieces and calculates m more. **Any** k of the k + m pieces are enough to rebuild everything. The smallest example is k = 2, m = 1 with **XOR**, which gives 1 if two bits are different and 0 if they are equal:
 
 ```cells
 Data A: 1, 0, 1, 1

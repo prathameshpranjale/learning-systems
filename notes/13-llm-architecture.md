@@ -38,9 +38,9 @@ Norm 2 -> Feed-forward
 Feed-forward -> Add 2: change
 ```
 
-- **Attention** is the only part where tokens exchange information. "It" can collect meaning from "the parcel".
+- **Attention** is the only part where tokens exchange information. "It" can collect meaning from "the parcel". For this, each token gets three vectors: a **query** (what it looks for), a **key** (what others compare their query with) and a **value** (what it passes on). The RAG topic shows the calculation in "Attention, positions and the KV cache".
 - **Feed-forward** works on each token alone. It widens the vector, applies a non-linear function and narrows it again. Most of the weights are here.
-- **Residual connection**: each part computes a *change*, and the change is added to its input. In the picture this is the straight line on the left. Gradients can flow along it, so deep stacks can be trained.
+- **Residual connection**: each part computes a *change*, and the change is added to its input. In the picture this is the straight line on the left. In training, the gradients (numbers that say how each weight should change) can flow along it, so deep stacks can be trained.
 - **Normalisation** keeps the numbers in a stable range. The original transformer normalised after each addition (*post-norm*). GPT-2, GPT-3 and most current models do it before each part (*pre-norm*), which is easier to train when the stack is deep.
 
 > A short way to say it: attention moves information **between** tokens, and feed-forward processes information **inside** each token.
@@ -82,7 +82,7 @@ The last vector of each position is multiplied by a 4,096 × 128,256 matrix. The
 During generation only the logits of the **last** position are needed. During training all positions are used at once.
 
 ## From count to memory
-Parameters × bytes per number = weight memory. 8.03 billion × 2 bytes (16-bit) = **16.1 GB**. At 4 bits it is about 4 GB plus some overhead. This covers the weights only. The KV cache and working memory come on top.
+Parameters × bytes per number = weight memory. 8.03 billion × 2 bytes (16-bit) = **16.1 GB**. At 4 bits it is about 4 GB plus some overhead. This covers the weights only. Working memory and the KV cache, the stored keys and values of earlier tokens, come on top.
 
 ```real
 Where: A small company wants to run an open-weight chat model on its own server for internal documents. Before buying hardware, an engineer reads `config.json`, counts the parameters and turns them into gigabytes for weights and cache.
@@ -511,6 +511,8 @@ The amount is tiny compared with pre-training. InstructGPT used about 13,000 pro
 ## 3. Preference tuning
 For many requests there is no single right answer, but people can say which of two is **better**. The data is a prompt with a chosen and a rejected answer.
 
+Two terms for the table: a **reward model** is a second model that gives each answer a mark. In **reinforcement learning**, the model tries answers and is changed so that answers with high marks become more likely.
+
 | | RLHF | DPO |
 |---|---|---|
 | Idea | Train a reward model on comparisons, then improve the model with reinforcement learning to get high rewards | Train directly: raise the probability of the chosen answer, lower the rejected one |
@@ -566,6 +568,8 @@ Serving needs 2 bytes per parameter in 16 bits. Training with the Adam optimizer
 ```fields
 Weights:2, Gradients:2, Main copy (32-bit):4, Momentum:4, Variance:4
 ```
+
+Adam is the rule that turns gradients into new weights. Momentum and variance are two running averages that it keeps for each weight. The lesson on the training loop shows how it uses them.
 
 For Llama 3.1 8B that is 8.03 billion × 16 = **128 GB**, before storing any intermediate results. The same model needs 16 GB to serve. This factor of eight surprises many candidates.
 
@@ -1566,7 +1570,7 @@ Decode with one user, upper limits for the 8B model: 16 bits give 209 tokens per
 | Copies of the model | Total requests | Full memory for each copy |
 | Tensor parallel | Time per token, and size that fits | The GPUs exchange data twice in every layer. Fast links needed |
 | Pipeline parallel | Size that fits | One user gets no faster. Gaps unless many requests are running |
-| Expert parallel | Large MoE models | Balance, see the lesson before |
+| Expert parallel | Large MoE models | Balance, see the lesson on mixture of experts |
 
 Tensor parallel on 2 GPUs never gives exactly twice the speed. Each keeps half of every matrix, reads half as many bytes, and then waits for the exchange. The more GPUs, the larger the share of waiting.
 

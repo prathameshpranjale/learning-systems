@@ -600,7 +600,7 @@ Fix: Every takeover raises an ownership number that is stored with the session. 
 |---|---|---|
 | Statement | The SQL text | Breaks with `NOW()`, `RANDOM()`, or an `UPDATE ... LIMIT` without an order |
 | Physical log | "Page 812, bytes 40 to 95 change to ..." | Exact and fast; usually needs the same major version. PostgreSQL streaming replication |
-| Logical (row) log | "In `users`, row 7: city = Pune" | Works between versions, and feeds other systems. MySQL row format, PostgreSQL logical replication, CDC |
+| Logical (row) log | "In `users`, row 7: city = Pune" | Works between versions, and feeds other systems. MySQL row format, PostgreSQL logical replication, CDC (change data capture: a stream of the changes for other programs) |
 
 How the log itself is written and flushed is in the lesson "The write-ahead log: commit, checkpoint, crash recovery" in Storage Engines. Here we start when the bytes leave the machine.
 
@@ -1143,7 +1143,7 @@ Two improvements used in practice:
 etcd uses ReadIndex by default and offers stale reads as `--consistency=s`.
 
 ## Snapshots
-The log cannot grow for ever. From time to time a node writes its whole state and the last included index and term into a **snapshot**, and deletes the log up to there. etcd does this after a fixed number of changes, 10,000 according to its tuning guide. A follower that needs entries which are already deleted gets the snapshot (`InstallSnapshot`) and then the rest of the log. A crash while writing is harmless: the new file is valid only after it is complete, and until then the old one counts.
+The log cannot grow for ever. From time to time a node writes its whole state and the last included index and term into a **snapshot**, and deletes the log up to there. etcd does this after a fixed number of changes: 10,000 by default since version 3.6, and 100,000 in versions 3.2 to 3.5. A follower that needs entries which are already deleted gets the snapshot (`InstallSnapshot`) and then the rest of the log. A crash while writing is harmless: the new file is valid only after it is complete, and until then the old one counts.
 
 ## Changing the members
 Going from 3 to 5 nodes at once is dangerous. While some nodes still use the old list, 2 of the old 3 are one majority, and 3 of the new 5 another. They need not overlap: two leaders. Two safe ways:
@@ -1151,7 +1151,7 @@ Going from 3 to 5 nodes at once is dangerous. While some nodes still use the old
 - **One node at a time.** Majorities of N and N + 1 always overlap. The leader must first have committed an entry in its own term.
 - **Joint consensus.** For a while each decision needs a majority of the old **and** of the new list.
 
-Add a new node first as a **learner** that copies but does not vote. Otherwise you go from 3 to 4, the fourth has an empty log, and one more failure stops the cluster. And replace a dead node by **removing first, then adding**: with 4 members and one dead, you need 3 of the remaining 3.
+Add a new node first as a **learner** that copies but does not vote. Otherwise you go from 3 to 4, the fourth has an empty log, and one more failure stops the cluster. And replace a dead node by **removing first, then adding**: if you add first, the cluster has 4 members, one of them dead. A majority is then 3, so all 3 living nodes must work.
 
 ## Cost, and why an odd number
 | Nodes | Majority | Survives | Copies per write |
@@ -1958,7 +1958,7 @@ The balancer handles only the small direction. The price: it cannot look into th
 
 **What if an L4 node dies?** The network sends its connections to another one, which knows nothing about them. If all nodes use the same consistent hash of the connection (addresses and ports, or only the client's address), the new one chooses the same server, and the connection lives on. Google's Maglev and GitHub's GLB are built on this.
 
-**Anycast**: many places announce the same IP address by BGP, and routers send each user to a near one. When a place withdraws its route, users land elsewhere, and open connections break. "Near" is meant in the sense of routing, not of kilometres.
+**Anycast**: many places announce the same IP address by BGP (the protocol in which networks tell each other which addresses they can reach), and routers send each user to a near one. When a place withdraws its route, users land elsewhere, and open connections break. "Near" is meant in the sense of routing, not of kilometres.
 
 ## Choosing a server
 | Algorithm | Rule | Good when | Weak when |
@@ -2027,7 +2027,7 @@ It shows as rare 502s at quiet times, and the app has no log line. The rule: **t
 | What fails | Effect | Defence |
 |---|---|---|
 | One L7 node | Its open requests break | Clients retry idempotent requests |
-| All of one L4 pair | The address is silent | A shared address (VRRP) or ECMP with several nodes |
+| All of one L4 pair | The address is silent | A shared address that another node takes over (VRRP), or several active nodes among which the routers divide the connections (ECMP) |
 | The control plane | No changes any more, but the **last configuration works** | Data plane and control plane apart. Never delete the list because the source is silent |
 | Split between balancer and half of the servers | Half looks dead | The rest must carry it, or shed load |
 

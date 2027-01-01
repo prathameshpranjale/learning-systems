@@ -86,7 +86,7 @@ Storage: 10M x 1 KB            = 10 GB per day, about 3.6 TB per year
 Cache:   hot 20% of one day    = 2 GB, fits in one node
 ```
 
-**Conclusion to say aloud:** "Writes are easy for one primary. Reads need a cache. Storage needs partitioning by time within a year or two."
+**Conclusion to say aloud:** "Writes are easy for one primary. Reads need a cache. Storage needs partitioning by time within a year or two." (The **primary** is the database server that takes all writes. **Replicas** are copies of it that answer reads. **Partitioning** cuts one large table into smaller parts.)
 
 Put the need next to the rough capacity, and the decision is easy to see:
 
@@ -150,7 +150,7 @@ App -> Database: UPDATE price = 120
 App -> Cache: DELETE product:9
 ```
 
-After a DB write, **delete** the key instead of updating it. Two concurrent updates could otherwise leave the older value in the cache. A small race remains, so always set a TTL too:
+After a DB write, **delete** the key instead of updating it. Two concurrent updates could otherwise leave the older value in the cache. A small race remains, so always set a **TTL** too (time to live: after this time the key disappears by itself):
 
 ```seq
 Reader -> Cache: GET product:9, a miss
@@ -365,7 +365,7 @@ In series, availability multiplies and gets worse. With independent redundancy i
 ```bars
 1 service at 99.9%: 8.8 hours down per year
 3 in a row at 99.9%: 26 hours down per year
-2 copies of that service: 0.01 hours down per year
+2 copies of one service: 0.01 hours down per year
 ```
 
 The last line assumes that the two copies fail independently and that the switch is instant. Real systems do not reach it, but the direction is right: chains hurt, copies help.
@@ -1127,7 +1127,7 @@ Account A -> Transfer 1: locked by
 The arrows form a circle, so nobody can move. If both transfers lock account A first, one simply waits for the other and the circle cannot appear. Databases detect a deadlock and cancel one transaction, so your code should be ready to run it again.
 
 ## Monitoring
-Watch four signals for each service: **latency, traffic, errors, saturation**. Use percentiles, not only the average. If 98 requests take 50 ms and 2 take 5 seconds, the average is 149 ms and the median is 50 ms. Only p99 shows the 5 second users.
+Watch four signals for each service: **latency, traffic, errors, saturation**. Use percentiles, not only the average. If 98 requests take 50 ms and 2 take 5 seconds, the average is 149 ms and the median is 50 ms. Only **p99** shows the 5 second users. Sort all times: 99% of them are at or below p99, and the median (p50) is the one in the middle.
 
 - **Metrics** tell you that something is wrong.
 - **Traces** tell you where the time went.

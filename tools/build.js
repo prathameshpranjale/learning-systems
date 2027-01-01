@@ -5,10 +5,11 @@ const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), dir = path.join(root, 'notes');
 const only = process.argv[2] === '--check' ? process.argv[3] : null;
 const concept = process.argv[2] === '--concept' ? process.argv[3] : null;
+const brief = process.argv[2] === '--brief' ? process.argv[3] : null, listing = process.argv[2] === '--quiz' ? process.argv[3] : null;
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const blocks = require('./diagrams')(esc), HL = require('./highlight')(esc);
-const VIZ = ['viz.js', 'viz-deep.js'].map(f => path.join(root, 'app', f)).filter(fs.existsSync).flatMap(f => [...fs.readFileSync(f, 'utf8').matchAll(/^  V\.(\w+) = /gm)].map(m => m[1]));
+const VIZ = ['viz.js', 'viz-deep.js', 'viz-dsa.js'].map(f => path.join(root, 'app', f)).filter(fs.existsSync).flatMap(f => [...fs.readFileSync(f, 'utf8').matchAll(/^  V\.(\w+) = /gm)].map(m => m[1]));
 
 // [[id]] or [[id|other text]] leads to a concept page
 const NAMED = {}; for (const l of fs.readFileSync(path.join(root, 'concepts', '_graph.txt'), 'utf8').split('\n')) { const f = l.split(' | '); if (f.length === 6) NAMED[f[0]] = f[1]; }
@@ -48,20 +49,21 @@ function seq(lines) {
   const x = [edge(0) + shift];
   gaps.forEach((g, i) => x.push(x[i] + g));
   const w = span + 2 * shift, h = 58 + items.length * 40 + 6;
-  let o = `<svg class="seq" viewBox="0 0 ${Math.round(w)} ${h}" width="${Math.round(w)}" style="min-width:${Math.round(w * .85)}px" role="img" aria-label="Sequence diagram: ${esc(actors.join(', '))}">`;
+  let o = `<svg class="seq play" viewBox="0 0 ${Math.round(w)} ${h}" width="${Math.round(w)}" style="min-width:${Math.round(w * .85)}px" role="img" aria-label="Sequence diagram: ${esc(actors.join(', '))}">`;
   actors.forEach((a, i) => {
     const bw = a.length * W + 26;
     o += `<line class="life" x1="${x[i]}" x2="${x[i]}" y1="36" y2="${h}"/><rect class="actor" x="${x[i] - bw / 2}" y="6" width="${bw}" height="30" rx="6"/><text class="an" x="${x[i]}" y="26">${esc(a)}</text>`;
   });
+  // Each step is a group with its caption, so that app.js can play the diagram step by step
   items.forEach((it, i) => {
-    const y = 74 + i * 40;
-    if (it.note) { const nw = Math.max(it.note.length * W + 24, x[end] - x[0] + 24); o += `<rect class="note" x="${w / 2 - nw / 2}" y="${y - 18}" width="${nw}" height="26" rx="4"/><text class="nt" x="${w / 2}" y="${y}">${esc(it.note)}</text>`; return; }
+    const y = 74 + i * 40; o += `<g class="st" data-c="${esc(it.note || (it.from === it.to ? `${it.from}: ${it.text}` : `${it.from} to ${it.to}: ${it.text}`))}">`;
+    if (it.note) { const nw = Math.max(it.note.length * W + 24, x[end] - x[0] + 24); o += `<rect class="note" x="${w / 2 - nw / 2}" y="${y - 18}" width="${nw}" height="26" rx="4"/><text class="nt" x="${w / 2}" y="${y}">${esc(it.note)}</text></g>`; return; }
     const a = x[actors.indexOf(it.from)], b = x[actors.indexOf(it.to)], d = b > a ? 1 : -1;
     if (it.from === it.to) {
       const s = a === x[end] && end ? -1 : 1;
-      o += `<path class="msg" fill="none" d="M${a} ${y - 13}h${20 * s}q${6 * s} 0 ${6 * s} 6v4q0 6 ${-6 * s} 6h${-13 * s}"/><path class="head" d="M${a} ${y + 3}l${9 * s} -4.5v9z"/><text class="gl ${s > 0 ? 's' : 'e'}" x="${a + 34 * s}" y="${y - 1}">${esc(it.text)}</text>`; return;
+      o += `<path class="msg" fill="none" d="M${a} ${y - 13}h${20 * s}q${6 * s} 0 ${6 * s} 6v4q0 6 ${-6 * s} 6h${-13 * s}"/><path class="head" d="M${a} ${y + 3}l${9 * s} -4.5v9z"/><text class="gl ${s > 0 ? 's' : 'e'}" x="${a + 34 * s}" y="${y - 1}">${esc(it.text)}</text></g>`; return;
     }
-    o += `<line class="msg${it.dash ? ' dash' : ''}" x1="${a}" x2="${b - 7 * d}" y1="${y}" y2="${y}"/><path class="head" d="M${b} ${y}l${-9 * d} -4.5v9z"/><text class="mt" x="${(a + b) / 2}" y="${y - 7}">${esc(it.text)}</text>`;
+    o += `<line class="msg${it.dash ? ' dash' : ''}" x1="${a}" x2="${b - 7 * d}" y1="${y}" y2="${y}"/><path class="head" d="M${b} ${y}l${-9 * d} -4.5v9z"/><text class="mt" x="${(a + b) / 2}" y="${y - 7}">${esc(it.text)}</text></g>`;
   });
   return `<div class="diagram">${o}</svg></div>`;
 }
@@ -191,6 +193,10 @@ const topics = fs.readdirSync(dir).filter(f => f.endsWith('.md') && (!only || f 
   return t;
 });
 if (only && !topics.length) { console.error('No such file in notes: ' + only); process.exit(1); }
+if (listing) { const t = topics.find(x => x.id === listing); console.log(t.lessons.map((l, i) => `Lesson ${i} | ${l.title}`).join('\n') + '\n\n' + t.quiz.map((q, i) => `Quiz ${i}: ${q.q} => ${q.o[q.a]}`).join('\n').replace(/<[^>]+>/g, '')); process.exit(0); }
+let briefs = 0;
+try { if (!only && !concept) briefs = require('./briefs')({ root, inline, topics, strict: process.argv.includes('--strict'), only: brief }); } catch (err) { console.error(err.message); process.exit(1); }
+if (brief) { console.log(`${briefs} briefs are valid`); process.exit(0); }
 if (!only && !concept) fs.writeFileSync(path.join(root, 'app', 'data.js'), 'window.TOPICS = ' + JSON.stringify(topics) + ';\n');
 // The same problem may stand in several lessons, but always with the same facts
 const seen = {};
@@ -199,4 +205,4 @@ let made = '';
 try { if (!only) made = require('./concepts')({ root, md, inline, topics, only: concept }); } catch (err) { console.error(err.message); process.exit(1); }
 if (concept) { console.log(made); process.exit(0); }
 const sum = k => topics.reduce((n, t) => n + t[k].length, 0);
-console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions, ${Object.keys(seen).length} coding problems${made && ', ' + made}`);
+console.log(`${topics.length} topics, ${sum('lessons')} lessons, ${sum('quiz')} quiz questions, ${sum('qa')} interview questions, ${Object.keys(seen).length} coding problems${made && ', ' + made}${briefs ? `, ${briefs} briefs` : ''}`);

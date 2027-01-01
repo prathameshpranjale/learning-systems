@@ -505,7 +505,7 @@ Version 2 has one tree for everything. Each process is in exactly one group. Chi
 
 - A **controller** is the part of the kernel that manages one resource: `memory`, `cpu`, `cpuset`, `io`, `pids` and a few more.
 - A parent decides which controllers its children get, by writing `+memory +cpu` into `cgroup.subtree_control`.
-- **Limits add up from above.** A child can never use more than any of its ancestors allows. If a Pod has 1 GB and its two containers have 800 MB each, the Pod's limit can be hit first.
+- **Limits add up from above.** A child can never use more than any of its ancestors allows. If a Pod has 1 GB and its two containers have 800 MB each, the Pod's limit can be hit first. In Kubernetes this needs a limit on the Pod itself (`spec.resources`, on by default since version 1.34, stable since 1.38). Without it, the Pod's limit is the sum of its containers' limits, and there is none if one container has no limit.
 - **No processes in the middle.** A group that passes controllers to children cannot hold processes itself. Otherwise a process would compete with groups. I tried it: the kernel answered `Device or resource busy`, and it worked after I had moved the shell into a child group.
 - **Delegation** means giving a user the ownership of a subtree. That user can create groups and limits below it, but cannot raise the limit of the subtree itself or move processes across its border. Rootless containers depend on this. Systemd gives each user `cpu`, `memory` and `pids` by default.
 
@@ -559,7 +559,7 @@ It died between 40 and 50 MB, because the program itself needs a little too. `do
 1. `malloc` returns an address. **No memory is used yet.** The kernel only notes that the range is allowed. I mapped 1 GB in a group limited to 50 MB, and the program was fine until it wrote to it.
 2. The first write to each 4 KB page causes a **page fault**. The kernel takes a free page and **charges** it to the cgroup: `memory.current` grows. (To save time, the kernel counts in small batches of pages.)
 3. If the charge would go over `memory.max`, the kernel does not kill at once. It tries **reclaim**: it frees pages of this group that can be fetched again.
-4. Clean page-cache pages (copies of file data) are simply dropped. Changed file pages are written to disk first. Anonymous pages (heap, stack) can only go to **swap**, if there is any.
+4. Clean page-cache pages (copies of file data) are simply dropped. Changed file pages are written to disk first. Anonymous pages (heap, stack) can only go to **swap** (space on the disk that is used like slow memory), if there is any.
 5. If enough was freed, the write continues. Your program only noticed a delay.
 6. If several attempts free nothing, the kernel calls the **OOM killer** for this group. It picks the process with the highest score, mostly the one with the most memory, and sends **SIGKILL**.
 7. The process cannot catch it. There is no error message, no `finally`, no shutdown hook. The exit code is `128 + 9 = 137`.
@@ -2166,7 +2166,7 @@ Is it a good idea? The process does not run slower: the same kernel, and the vol
 | Where is the data? | Writable layer: lost with the container, and copy-up on each file | A volume at the **right path** |
 | How does it stop? | SIGKILL after 10 seconds, then a long recovery | `--stop-timeout 120` |
 | Memory | The limit is equal to the buffer pool | Buffer pool plus connections plus space for the page cache |
-| Two copies on one volume | Two servers write the same files: broken data | Exactly one writer. In Kubernetes, a StatefulSet |
+| Two copies on one volume | Two servers write the same files: broken data | Exactly one writer. In Kubernetes, a StatefulSet, which gives each Pod a fixed name and its own storage |
 | Backup | A copy of the folder while it runs | The database's own backup tool |
 
 The path deserves attention. The official PostgreSQL image changed it: up to version 17, the volume belongs at `/var/lib/postgresql/data`. From version 18, it belongs at `/var/lib/postgresql`. If you mount the wrong one in version 17, the database runs perfectly in an unnamed volume, and the data seems to be gone after the container is created again. The image's documentation warns about this in capital letters.
@@ -2708,7 +2708,7 @@ It started, with `bin dev etc home lib ... var` in `/`. Pull, unpack, isolate, l
 | User mapping | One number | A range. In rootless mode, the setuid tools `newuidmap` and `newgidmap` write it | With one number, `apt` and `su` fail inside, since they need other users |
 | `/dev` | `null` and `urandom` | A tmpfs with about ten devices, a terminal, `/dev/shm` | Many programs expect them |
 | `/proc`, `/sys` | `/proc` only | Both, with dangerous files hidden or read-only | `/proc/sys` could change the host, if root is real |
-| Network | Only `lo`, down | Connected by Docker or a CNI plugin | See the networking lesson |
+| Network | Only `lo`, down | Connected by Docker or a CNI plugin (the program that connects a Pod in Kubernetes) | See the networking lesson |
 | Capabilities | All dropped | A list from the configuration | |
 | seccomp, AppArmor, SELinux | None | Yes | Our box has a much larger way into the kernel |
 | Start | At once | `create`, then `start` | The network can be connected between the two |
@@ -2826,7 +2826,7 @@ Each of these is a pattern that you will meet. Learn the mechanism, and the fix 
 - *Fix*: `--init`, or stop starting a shell for each health check.
 
 **5. DNS fails now and then.**
-- *Mechanism*: a full conntrack table, the race of two UDP packets, too many search domains (`ndots:5`), or a DNS server with too little CPU.
+- *Mechanism*: a full conntrack table, the race of two UDP packets, too many search domains (with `ndots:5`, a name with fewer than 5 dots is first tried with every search domain added), or a DNS server with too little CPU.
 - *Confirm*: delays of exactly 5 seconds, `conntrack -S` shows `insert_failed`, the DNS Pods are throttled.
 - *Fix*: a DNS cache on each node, reuse of connections, full names with a dot at the end, more resources for DNS.
 

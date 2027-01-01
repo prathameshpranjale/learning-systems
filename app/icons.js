@@ -1,5 +1,7 @@
 /* Icons from Lucide (ISC licence, see app/licenses). Topic ids first, then the interface. */
 window.ICONS = {
+ "pause": "<rect x='14' y='3' width='5' height='18' rx='1'/><rect x='5' y='3' width='5' height='18' rx='1'/>",
+ "calendar-check": "<path d='M8 2v3'/><path d='M16 2v3'/><rect x='3' y='3' width='18' height='18' rx='2'/><path d='M3 9h18'/><path d='m9 15 2 2 4-4'/>",
  "minus": "<path d='M5 12h14'/>",
  "plus": "<path d='M5 12h14'/><path d='M12 5v14'/>",
  "waypoints": "<circle cx='12' cy='4.5' r='2.5'/><path d='m10.2 6.3-3.9 3.9'/><circle cx='4.5' cy='12' r='2.5'/><path d='M7 12h10'/><circle cx='19.5' cy='12' r='2.5'/><path d='m13.8 17.7 3.9-3.9'/><circle cx='12' cy='19.5' r='2.5'/>",

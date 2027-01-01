@@ -179,7 +179,7 @@ Ask provider -> FAILED: it was not
 > `Idempotency-Key` is widely used, but in December 2026 its description was still an IETF draft, not an RFC. So document your own rules: how long keys live and what each error means. Why "exactly once" is really "at least once plus a check" is shown in "Idempotency and the truth about "exactly once"" in the topic Distributed Systems.
 
 ## Concurrent edits
-Return an `ETag`. Require `If-Match` on update, and answer **412** if the version has changed. No silent overwriting.
+Return an `ETag`, a short label for this version of the object. The client sends it back in `If-Match` when it updates. If the version has changed since then, answer **412**. No silent overwriting.
 
 ```seq
 Asha -> API: GET /products/9
@@ -310,7 +310,7 @@ Story: In January 2023, T-Mobile said that hackers had misused an API and taken 
 | Weakness | Over- or under-fetching | Caching, N+1, costly queries | Browser needs a proxy |
 | Typical use | Public APIs | Many different front ends | Internal services |
 
-**GraphQL cautions**: batch with a DataLoader to avoid N+1, and limit query depth and cost.
+**GraphQL cautions**: limit query depth and cost, and avoid the **N+1 problem**: one query for a list, and then one more for each of its N items. A DataLoader collects the IDs and asks once.
 
 **Protobuf compatibility**: never reuse a field number. Mark removed fields as `reserved`.
 
@@ -345,7 +345,7 @@ Server -> Browser: "Ben: hello"
 ```
 
 ## Webhooks done well
-- Sign the payload (HMAC) with a timestamp, so receivers can verify it and reject replays.
+- Sign the payload together with a timestamp (an **HMAC**, a hash that needs a shared secret), so receivers can verify it and reject replays.
 - Retry with backoff. Receivers must handle **duplicates and wrong order**.
 - The receiver should store the event, return 200 quickly, and process it later.
 
@@ -1343,7 +1343,7 @@ If the courier has no idempotency keys, send your own order number as a referenc
 Some HTTP clients wait for a very long time, or for ever, by default. Set two limits:
 
 - **Connect timeout**: short, about one second. If the server is reachable, connecting is fast.
-- **Response timeout**: a little above the provider's normal slow case, for example its p99.
+- **Response timeout**: a little above the provider's normal slow case, for example its p99 (99 of 100 calls are faster than this).
 
 Your own caller also has a limit. If your user waits at most 3 seconds, three tries of 3 seconds each make no sense.
 

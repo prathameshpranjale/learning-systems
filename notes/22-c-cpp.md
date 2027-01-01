@@ -286,7 +286,7 @@ On the network: 11, 22, 33, 44
 So a port number needs `htons(8080)` before it goes into a socket address. If you forget it, 8080 (`0x1F90`) becomes 36895 (`0x901F`). The rule for design: define the byte order of every binary format, and convert at the border.
 
 ## Alignment and padding, byte by byte
-A CPU likes a value of 8 bytes at an address divisible by 8. Such a value never lies in two cache lines. So each type has an **alignment**, usually its own size, and the compiler inserts unused bytes, called **padding**.
+A CPU likes a value of 8 bytes at an address divisible by 8. Such a value never lies in two **cache lines**, the blocks of 64 bytes in which the CPU loads memory. So each type has an **alignment**, usually its own size, and the compiler inserts unused bytes, called **padding**.
 
 ```c
 // C11 or later
@@ -453,7 +453,7 @@ A C string is an array of `char` that ends with a zero byte.
 char s[] = "cat": c, a, t, *\0
 ```
 
-- `strlen` walks to the zero byte, so it costs O(n). A loop with `i < strlen(s)` can cost O(n²).
+- `strlen` walks to the zero byte, so it costs O(n): the time grows with the length n. A loop with `i < strlen(s)` can cost O(n²).
 - You need `strlen + 1` bytes for a copy. Forgetting the one is the classic off-by-one.
 - `strcpy` and `gets` do not know the size of the target. `gets` was removed in C11. Use `snprintf(dst, sizeof dst, "%s", src)`, which always terminates (if the size is not 0) and tells you by its result whether it cut the text. `strncpy` does **not** always terminate.
 - A literal such as `char *s = "cat"` lies in read-only memory. Writing to it usually crashes. Declare it `const char *`.
@@ -495,7 +495,7 @@ Story: In February 2017 Google's Project Zero told Cloudflare about corrupted pa
 ```
 
 @@lesson The stack: what one function call costs
-The **stack** is a region of memory for function calls. Each thread has its own. A call adds a **frame** with the local variables and the way back, and the return removes it. Allocation is one subtraction from the register `rsp`, so it is almost free, and freeing is automatic. The price: the data dies with the function, and the total size is small.
+The **stack** is a region of memory for function calls. Each thread has its own. A call adds a **frame** with the local variables and the way back, and the return removes it. Allocation is one subtraction from `rsp`, a **register** (a storage place inside the CPU) that holds the address of the top of the stack. So it is almost free, and freeing is automatic. The price: the data dies with the function, and the total size is small.
 
 | | Default size | Change it |
 |---|---|---|
@@ -1003,7 +1003,7 @@ Story: The Chromium project says that around 70% of its high severity security b
 ```
 
 @@lesson Undefined behaviour, attacks and defences
-The language standards leave some actions without any meaning: reading past an array, signed overflow, using a dead object, a data race. This is **undefined behaviour** (UB). It does not mean "a random value". It means that the standard says nothing about the *whole program run*, and the compiler may assume that it never happens.
+The language standards leave some actions without any meaning: reading past an array, signed overflow, using a dead object, a data race. This is **undefined behaviour** (UB). It does not mean "a random value". The compiler may assume that it never happens. Up to C++23, the C++ standard then promises nothing about the *whole program run*, not even about the steps before. C23 is stricter: what was already visible outside before, such as text on a terminal, must still appear.
 
 | Term | Meaning | Example |
 |---|---|---|
@@ -2563,7 +2563,7 @@ uint32_t sum(const uint32_t *a, int n) { uint32_t s = 0; for (int i = 0; i < n; 
 float fsum(const float *a, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
 ```
 
-But for `fsum` it then added the 8 values one after the other with eight `vaddss`, because floating-point addition depends on the order and the compiler may not change your result. `-ffast-math` allows it, and also breaks NaN checks. What stops vectorisation: pointers that might overlap (use `restrict`), calls that are not inlined, early exits, and linked data. `-fopt-info-vec-missed` tells you why.
+But for `fsum` it then added the 8 values one after the other with eight `vaddss`, because floating-point addition depends on the order and the compiler may not change your result. `-ffast-math` allows it, and also breaks NaN checks. What stops vectorisation: pointers that might overlap (use `restrict`), calls that are not inlined, early exits (GCC can handle some since version 14), and linked data. `-fopt-info-vec-missed` tells you why.
 
 `-march=native` creates instructions of the build machine. On an older server the program dies with "illegal instruction". Choose a fixed level for your fleet.
 

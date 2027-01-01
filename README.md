@@ -23,6 +23,14 @@ The parts are the LeetCode number, the title, the last part of the LeetCode addr
 A task that is not on LeetCode has a short id of its own, such as `t-pool`, and `-` instead of the address.
 The page “Coding problems” collects them from all lessons. “Solved” is stored by number or id, so rows may move. The same problem in two lessons needs the same title, address and level.
 
+## Plain words
+Each lesson opens with a brief in plain words: a few simple sentences and a short picture story. It ends with three points to remember and a quick check. The texts are in `briefs/<topic>.md`, and `briefs/GUIDE.md` explains the format and how to review them. The build attaches them by lesson number and title, and stops if they do not match.
+`node tools/build.js --quiz dns` lists the lessons and quiz questions of a topic, `node tools/build.js --brief dns` checks its file.
+Answers of the quick check are saved in `due`. A question comes back in the daily review after 3, 7, 21 and then 60 days, or the next day after a mistake.
+
+## Check the site
+`node tools/check.mjs d` opens every lesson and concept in headless Chrome (`d` desktop, `t` tablet in the dark theme, `p` phone). It plays each sequence diagram to its end, looks for errors and for pages that are too wide, and tries the quick check and the daily review. `node tools/check.mjs p 1/3` checks one third, so that parts can run at the same time.
+
 ## Concepts
 A concept page explains one idea in depth. `concepts/_graph.txt` lists all concepts, one per line: id, name, topic, what it builds on, see also, and the words that open it. “Go deeper” is worked out from “builds on”.
 `concepts/<id>.md` is the page. `concepts/lru.md` is a good example. Each page has the same eight sections and the same program in Python, Java, C++, Go and JavaScript, followed by one `output` block, because all of them print the same.
@@ -36,7 +44,7 @@ Progress at this address is separate from progress saved when opening `index.htm
 ## Visuals
 Diagrams are fenced blocks in the notes: `seq`, `flow`, `graph`, `layers`, `bars`, `fields`, `timeline`, `tree` and `cells` (see `tools/diagrams.js`).
 Each lesson ends with a `real` card: `Where:`, `Problem:`, `Fix:` and an optional `Story: text | https://source`.
-Interactive visuals use a fence with `viz` and a name, such as `viz joins`. They live in `app/viz.js` and `app/viz-deep.js` (the low-level topics).
+Interactive visuals use a fence with `viz` and a name, such as `viz joins`. They live in `app/viz.js`, `app/viz-deep.js` (the low-level topics) and `app/viz-dsa.js` (the algorithms, one shared step player).
 In these files, each line that starts with two spaces and `V.name = ` makes the name available to the notes. The logic is in `L`, so it can be tested without a page.
 
 ## Code blocks
