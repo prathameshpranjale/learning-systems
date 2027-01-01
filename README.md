@@ -53,7 +53,7 @@ In these files, each line that starts with two spaces and `V.name = ` makes the 
 
 ## Accounts (optional)
 
-`app/sync.js` copies progress to one Firestore record for each person who signs in with Google. The browser always keeps its own copy, and the site works without an account and as a local file. `app/firebase-config.js` holds the public address of the Firebase project; `null` turns accounts off. `firebase/firestore.rules` holds the access rules. They take effect only after they are published in the Firebase console. Never put a service account key into this folder.
+`app/sync.js` copies progress to one Firestore record for each person who signs in with Google. The browser always keeps its own copy, and the site works without an account and as a local file. `app/firebase-config.js` holds the public address of the Firebase project; `null` turns accounts off. `firebase/firestore.rules` holds the access rules. They take effect only after they are published in the Firebase console. Never put a service account key into this folder. The record holds only progress, no name or email address. Saving is automatic, at most every 30 seconds, and only one tab of a browser saves at a time.
 
 ## Code blocks
 Blocks tagged `python`, `java`, `cpp`, `c`, `go`, `js` or `rust` get a language label and coloured keywords on a dark panel (see `tools/highlight.js`). `sql`, `json` and `bash` blocks get a label too, but never become language tabs.

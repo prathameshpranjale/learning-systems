@@ -771,5 +771,9 @@
   window.addEventListener('hashchange', route);
   route();
   // For sync.js. replace() takes over progress from another device. It draws the page again only where nobody is in the middle of something.
-  window.APP = { S, ic, esc, problems: ALL.length, concepts: CIDS.length, replace(n) { Object.assign(S, n); store(); drawNav(); if (/^#?\/?$|^#\/(t\/[a-z-]+|map.*|review|mistakes)$/.test(location.hash)) { const y = scrollY; route(true); scrollTo(0, y); } } };
+  const shown = () => { drawNav(); if (/^#?\/?$|^#\/(t\/[a-z-]+|map.*|review|mistakes)$/.test(location.hash)) { const y = scrollY; route(true); scrollTo(0, y); } };
+  // Another tab of this browser marked something: take it over, so that the older copy in this tab does not overwrite it
+  const pull = () => { const n = load(); if (!n.read || JSON.stringify(n) === JSON.stringify(S)) return; Object.assign(S, n); shown(); };
+  addEventListener('storage', e => { if (e.key === KEY) pull(); });
+  window.APP = { pull, S, ic, esc, problems: ALL.length, concepts: CIDS.length, replace(n) { Object.assign(S, n); store(); shown(); } };
 })();
